@@ -26,18 +26,25 @@ android {
         )
     }
 
+    // 原签名密钥不在版本库里（.gitignore 排掉：公开后任何人都能给同名包签更新）。
+    // 有 keystore 的机器（本机）才建 orig 签名配置 —— 真机覆盖安装不会丢数据；
+    // 没有 keystore 的环境（GitHub Actions 的干净 checkout）退回 AGP 自带的
+    // debug 签名，照样能出 APK，只是不能覆盖安装到已有原签名的设备上。
+    val origKeystore = rootProject.file("tools/wps-debug.keystore")
     signingConfigs {
-        create("orig") {
-            storeFile = rootProject.file("tools/wps-debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        if (origKeystore.exists()) {
+            create("orig") {
+                storeFile = origKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("orig")
+            signingConfigs.findByName("orig")?.let { signingConfig = it }
         }
         release {
             isMinifyEnabled = true
@@ -50,7 +57,8 @@ android {
             // installs **over** the debug build on the tablet and keeps updating
             // in place (no uninstall, no data loss). Swap in a real release
             // keystore before handing this APK to anyone else.
-            signingConfig = signingConfigs.getByName("orig")
+            // 没有原 keystore 时（CI）不设签名配置 —— 用 AGP 默认 debug 签名。
+            signingConfigs.findByName("orig")?.let { signingConfig = it }
             // 必须是 false。debuggable 的包 ART 只做 verify、不做 AOT（实测 base.odex 只有
             // 148 KB，主线程 84% 的 CPU 采样落在 libart 解释器里）—— 每一帧 Compose 都在
             // 解释执行，冷启动 750ms、首帧 400ms 级长帧主要就是这个原因。
