@@ -150,11 +150,28 @@ class MpkgImportTest {
     }
 
     @Test
-    fun `package without media entry yields nothing`() {
+    fun `web package without media entry reports scene unsupported`() {
+        // type=web 也是「手机上渲染不了」那一类：报 scene_unsupported 而不是
+        // 「包里没东西」—— 用户需要知道换壁纸类型，而不是以为包坏了。
         val body = build(
             listOf(
                 "project.json" to """{"file":"x.html","type":"web"}""".toByteArray(),
                 "x.html" to "<html>".toByteArray(),
+            )
+        )
+        val dir = tempDir()
+        val result = MpkgImport.extract({ ByteArrayInputStream(body) }, dir)
+        assertNull(result.file)
+        assertEquals(MpkgImport.ERROR_SCENE_UNSUPPORTED, result.error)
+    }
+
+    @Test
+    fun `package without project json and no media yields nothing`() {
+        // 没有 project.json 就无从判断类型，只能说「没有可用的图片或视频」。
+        val body = build(
+            listOf(
+                "readme.txt" to "hello".toByteArray(),
+                "materials/bg.tex" to ByteArray(64) { 0x54 },
             )
         )
         val dir = tempDir()
@@ -215,6 +232,81 @@ class MpkgImportTest {
                 val head = ByteArray(8)
                 assertTrue(input.read(head) == 8)
                 assertEquals("ftyp", String(head, 4, 4, Charsets.US_ASCII))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // --- Scene 类包（第二种 type）------------------------------------------------
+
+    @Test
+    fun `scene package falls back to its preview gif`() {
+        val scene = """{"file":"scene.json","preview":"preview.gif","title":"蕾米埃尔x挽昼","type":"Scene"}"""
+            .toByteArray()
+        val gif = "GIF89a".toByteArray() + ByteArray(4096) { 0x55 }
+        // 场景包的主体是 .tex／shader，全都不是可显示媒体。
+        val body = build(
+            listOf(
+                "scene.json" to ByteArray(2048) { 0x7b },
+                "materials/bg.tex" to ByteArray(8192) { 0x54 },
+                "shaders/effect.frag" to ByteArray(256) { 0x2f },
+                "preview.gif" to gif,
+                "project.json" to scene,
+            )
+        )
+        val dir = tempDir()
+        val result = MpkgImport.extract({ ByteArrayInputStream(body) }, dir)
+        assertNull(result.error)
+        assertEquals("preview.gif", result.name)
+        assertEquals(MediaTypes.GIF, result.mediaType)
+        // 展示名取 project.json 的 title，而不是文件名。
+        assertEquals("蕾米埃尔x挽昼", result.displayName)
+        assertEquals(4102L, result.file!!.length())
+    }
+
+    @Test
+    fun `scene package without preview reports scene unsupported`() {
+        val scene = """{"file":"scene.json","title":"只有场景","type":"Scene"}""".toByteArray()
+        val body = build(
+            listOf(
+                "scene.json" to ByteArray(1024) { 0x7b },
+                "materials/bg.tex" to ByteArray(4096) { 0x54 },
+                "project.json" to scene,
+            )
+        )
+        val dir = tempDir()
+        val result = MpkgImport.extract({ ByteArrayInputStream(body) }, dir)
+        assertNull(result.file)
+        assertEquals(MpkgImport.ERROR_SCENE_UNSUPPORTED, result.error)
+    }
+
+    /**
+     * 真样本回归（第二种类型）：附件「蕾米埃尔x挽昼」的 Scene 包，23,733,185 B。
+     * 143 条，version 0020；解出来的应当是 873,797 B 的 preview.gif。
+     */
+    @Test
+    fun `real scene sample extracts its preview gif`() {
+        val sample = File("/storage/emulated/0/Download/WallHub/蕾米埃尔x挽昼-3832189373.mpkg")
+        if (!sample.isFile) return
+
+        val pkg = sample.inputStream().use { MpkgImport.readTable(it) }
+        assertNotNull(pkg)
+        assertEquals("0020", pkg!!.version)
+        assertEquals(143, pkg.entries.size)
+
+        val dir = tempDir()
+        try {
+            val result = MpkgImport.extract({ sample.inputStream() }, dir)
+            assertNull(result.error)
+            assertEquals("preview.gif", result.name)
+            assertEquals(MediaTypes.GIF, result.mediaType)
+            assertEquals("蕾米埃尔x挽昼", result.displayName)
+            assertEquals(873797L, result.file!!.length())
+            result.file!!.inputStream().use { input ->
+                val head = ByteArray(6)
+                assertTrue(input.read(head) == 6)
+                assertEquals("GIF89a", String(head, Charsets.US_ASCII))
             }
         } finally {
             dir.deleteRecursively()

@@ -322,6 +322,8 @@ internal class MediaLibraryController(
                 onToast(str(R.string.toast_mpkg_reading, packageUris.size))
                 var added = 0
                 var failed = 0
+                // Scene／Web 包：包里只有 scene.json + 纹理，手机渲染不了，且没有预览图。
+                var sceneOnly = 0
                 withContext(Dispatchers.IO) {
                     val root = java.io.File(app.filesDir, ARCHIVE_DIR)
                     // 去重口径与 addImages / 压缩包导入一致：同一路径不重复入库。
@@ -343,6 +345,7 @@ internal class MediaLibraryController(
                         val file = result.file
                         if (file == null) {
                             failed++
+                            if (result.error == MpkgImport.ERROR_SCENE_UNSUPPORTED) sceneOnly++
                             AppLog.w(tag, "mpkg skipped: ${result.error.orEmpty()}")
                             continue
                         }
@@ -355,7 +358,11 @@ internal class MediaLibraryController(
                         collected += WallpaperImage(
                             groupId = groupId,
                             uri = uriStr,
-                            displayName = result.name.ifBlank { file.name },
+                            // project.json 有 title 就用它：列表里显示「蕾米埃尔x挽昼」
+                            // 比「preview.gif」有意义。
+                            displayName = result.displayName.ifBlank {
+                                result.name.ifBlank { file.name }
+                            },
                             mediaType = result.mediaType ?: MediaTypes.fromName(file.name),
                         )
                         added++
@@ -368,6 +375,8 @@ internal class MediaLibraryController(
                     onLibraryChanged(groupId)
                     WallpaperSwitchEnginePoke()
                     onToast(str(R.string.toast_mpkg_added, added, failed))
+                } else if (sceneOnly > 0 && sceneOnly == failed) {
+                    onToast(str(R.string.toast_mpkg_scene_only))
                 } else {
                     onToast(str(R.string.toast_mpkg_nothing))
                 }

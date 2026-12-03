@@ -22,8 +22,14 @@ import java.io.InputStream
  * payload           ← 紧接在表后，各条目首尾相接
  * ```
  *
- * 样本三条：`202611160541.mp4`（198 MB 视频）、`preview.gif`、`project.json`：
- * `{"file":"202611160541.mp4","preview":"preview.gif","title":"少女-哥伦比亚","type":"video"}`。
+ * 两种 `type` 都见过：
+ *  - `video`（样本一，198 MB 单条 mp4）：直接取 `file` 指的 mp4；
+ *  - `Scene`（样本二，143 条：scene.json + .tex 纹理 + shader + puppet .mdl）：
+ *    **没法在手机上原生渲染**（要 Wallpaper Engine 的 GPU 引擎），退化成取
+ *    `preview.gif` —— 那是 WE 自己导出的预览动画，是包里唯一能直接当壁纸的东西。
+ *
+ * 样本一 `project.json`：`{"file":"202611160541.mp4","preview":"preview.gif","type":"video"}`；
+ * 样本二：`{"file":"scene.json","preview":"preview.gif","title":"蕾米埃尔x挽昼","type":"Scene"}`。
  *
  * 三处必须防，缺一个就出问题：
  *  - offset/size 是包里自称的：一律按「真实剩余字节」与 [maxEntryBytes] 双向夹紧，
@@ -52,13 +58,27 @@ object MpkgImport {
         fun entry(name: String): Entry? = entries.firstOrNull { it.name.equals(name, true) }
     }
 
-    /** 解包结果：[file] 为 null 时 [error] 给出原因（见 [ERROR_*]）。 */
-    data class Result(val file: File?, val name: String, val mediaType: String?, val error: String? = null)
+    /**
+     * 解包结果：[file] 为 null 时 [error] 给出原因（见 [ERROR_*]）。
+     *
+     * [displayName] 是与 [name]（包内路径）不同的**展示名**：有 `project.json` 的
+     * `title` 就用它，分组列表里显示「蕾米埃尔x挽昼」比「preview.gif」有用。
+     */
+    data class Result(
+        val file: File?,
+        val name: String,
+        val mediaType: String?,
+        val error: String? = null,
+        val displayName: String = "",
+    )
 
     const val ERROR_NOT_MPKG = "not_mpkg"
     const val ERROR_NO_MEDIA = "no_media"
     const val ERROR_TOO_LARGE = "too_large"
     const val ERROR_IO = "io"
+
+    /** Scene / Web 包：包里没有能直接渲染的媒体（连 preview 都没有）。 */
+    const val ERROR_SCENE_UNSUPPORTED = "scene_unsupported"
 
     /**
      * 只读头与表，不碰 payload。
@@ -137,16 +157,15 @@ object MpkgImport {
         }
 
         val projectFile = pkg.entry("project.json")
-        val declared = projectFile?.let { readEntryBytes(open, pkg, it, MAX_PROJECT_JSON) }
-        val main = pickMainEntry(pkg, declared) ?: return Result(null, "", null, ERROR_NO_MEDIA)
+        val project = projectFile?.let { readEntryBytes(open, pkg, it, MAX_PROJECT_JSON) }
+            ?.let { bytes -> parseProjectJson(bytes) }
+        val main = pickMainEntry(pkg, project)
+            ?: return Result(null, "", null, missingMediaError(project))
         if (main.size > maxEntryBytes) {
             AppLog.w(TAG, "entry ${main.name} declared ${main.size}B > limit $maxEntryBytes")
             return Result(null, "", null, ERROR_TOO_LARGE)
         }
         val mediaType = MediaTypes.fromName(main.name)
-        if (!MediaTypes.supportedExtensions.contains(main.name.substringAfterLast('.', "").lowercase())) {
-            return Result(null, "", null, ERROR_NO_MEDIA)
-        }
 
         val target = ArchiveImport.uniqueName(rootDir, main.name, HashSet())
         return try {
@@ -157,8 +176,9 @@ object MpkgImport {
                 target.delete()
                 Result(null, "", null, ERROR_IO)
             } else {
+                val shown = project?.title?.takeIf { it.isNotBlank() } ?: main.name
                 AppLog.d(TAG, "extracted ${main.name} (${copied / 1024}KB, type=$mediaType)")
-                Result(target, main.name, mediaType)
+                Result(target, main.name, mediaType, displayName = shown)
             }
         } catch (t: Throwable) {
             target.delete()
@@ -167,20 +187,59 @@ object MpkgImport {
         }
     }
 
-    /** project.json 里的 `file` 字段；没有就退化成「最大的媒体条目」。 */
-    private fun pickMainEntry(pkg: Package, projectJson: ByteArray?): Entry? {
-        val declaredName = projectJson?.let { bytes ->
-            if (bytes.isEmpty()) null else {
-                (Json.parse(String(bytes, Charsets.UTF_8)) as? Map<*, *>)?.get("file") as? String
-            }
-        }?.replace('\\', '/')?.substringAfterLast('/')?.trim()
-        if (!declaredName.isNullOrEmpty()) {
-            pkg.entry(declaredName)?.let { return it }
-        }
+    /** `project.json` 里我们真正要用的三个字段。 */
+    private data class Project(val title: String, val type: String, val file: String, val preview: String)
+
+    private fun parseProjectJson(bytes: ByteArray): Project? {
+        if (bytes.isEmpty()) return null
+        val map = (Json.parse(String(bytes, Charsets.UTF_8)) as? Map<*, *>) ?: return null
+        fun field(key: String): String = (map[key] as? String).orEmpty().trim()
+        return Project(
+            title = field("title"),
+            type = field("type"),
+            file = field("file").replace('\\', '/').substringAfterLast('/'),
+            preview = field("preview").replace('\\', '/').substringAfterLast('/'),
+        )
+    }
+
+    /**
+     * 挑要解出来的那一条。
+     *
+     * 顺序有讲究：
+     *  1. `file` 且确实是媒体（video 包）—— 作者指定的入口，最可信；
+     *  2. `preview` / `preview.gif`（Scene 包）—— scene.json + .tex 渲染不了，
+     *     预览 GIF 是包里唯一能直接当壁纸的东西；
+     *  3. 兜底「体积最大的媒体条目」—— 有些包根本没有 project.json。
+     */
+    private fun pickMainEntry(pkg: Package, project: Project?): Entry? {
+        val fileEntry = project?.file?.takeIf { isMediaName(it) }?.let { pkg.entry(it) }
+        if (fileEntry != null) return fileEntry
+
+        val previewNames = listOfNotNull(
+            project?.preview?.takeIf { isMediaName(it) },
+            "preview.gif",
+            "preview.webp",
+            "preview.jpg",
+        )
+        for (name in previewNames) pkg.entry(name)?.let { return it }
+
         return pkg.entries
-            .filter { MediaTypes.supportedExtensions.contains(it.name.substringAfterLast('.', "").lowercase()) }
+            .filter { isMediaName(it.name) }
             .maxByOrNull { it.size }
     }
+
+    private fun isMediaName(name: String): Boolean =
+        MediaTypes.supportedExtensions.contains(name.substringAfterLast('.', "").lowercase())
+
+    /** 一个能解出来的都没有：区分「Scene 包天生没媒体」与「包里就是空的」。 */
+    private fun missingMediaError(project: Project?): String =
+        if (project?.type.equals("scene", true) || project?.type.equals("web", true) ||
+            project?.type.equals("application", true)
+        ) {
+            ERROR_SCENE_UNSUPPORTED
+        } else {
+            ERROR_NO_MEDIA
+        }
 
     /** 读整条小条目（只用于 project.json）。越界/超限返回 null。 */
     private fun readEntryBytes(

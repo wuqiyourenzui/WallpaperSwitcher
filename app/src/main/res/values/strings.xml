@@ -831,5 +831,6 @@
     <string name="toast_mpkg_added">已从 mpkg 添加 %1$d 项（%2$d 个失败）</string>
     <string name="toast_mpkg_nothing">这些包里没有可用的图片或视频</string>
     <string name="toast_mpkg_failed">mpkg 导入失败：%1$s</string>
+    <string name="toast_mpkg_scene_only">Scene 包没法直接渲染，这个包也没有预览图；先按视频类包导入，或让作者导出带预览的版本</string>
 </resources>
 

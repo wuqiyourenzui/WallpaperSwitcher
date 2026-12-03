@@ -828,5 +828,6 @@
     <string name="toast_mpkg_added">Añadidos %1$d elemento(s) desde mpkg (%2$d fallidos)</string>
     <string name="toast_mpkg_nothing">Estos paquetes no tienen imágenes ni vídeos utilizables</string>
     <string name="toast_mpkg_failed">Error al importar mpkg: %1$s</string>
+    <string name="toast_mpkg_scene_only">Los paquetes Scene no se pueden renderizar aquí y este no trae vista previa; importa paquetes de tipo vídeo o pide una versión con vista previa</string>
 </resources>
 

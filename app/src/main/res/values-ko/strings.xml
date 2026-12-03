@@ -821,5 +821,6 @@
     <string name="toast_mpkg_added">mpkg에서 %1$d개 추가됨(실패 %2$d개)</string>
     <string name="toast_mpkg_nothing">이 패키지에는 사용할 수 있는 이미지나 동영상이 없습니다</string>
     <string name="toast_mpkg_failed">mpkg 가져오기 실패: %1$s</string>
+    <string name="toast_mpkg_scene_only">Scene 패키지는 여기서 렌더링할 수 없고 이 패키지에는 미리보기 이미지도 없습니다. 동영상 유형 패키지를 가져오거나 미리보기가 포함된 배포본을 사용하세요</string>
 </resources>
 

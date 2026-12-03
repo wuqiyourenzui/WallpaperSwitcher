@@ -16,7 +16,7 @@
 ### 📁 壁纸来源
 - 添加单张图片、批量选择多张图片、添加整个文件夹（自动扫描）
 - **压缩包导入**：zip／cbz 直接解出图片／视频（支持 ZipCrypto，边解边入库）
-- **Wallpaper Engine 包**：`.mpkg` 直接导入，按包内 `project.json` 取主媒体（通常是 mp4 视频）
+- **Wallpaper Engine 包**：`.mpkg` 直接导入；`type=video` 取 mp4，`type=Scene` 退化成包内自带的 `preview.gif`
 - **WebDAV 网盘**：填地址 + 账号，进目录浏览、勾选批量下载
 - **SMB 网上邻居**（`smb://主机/共享名`）：浏览、缩略图、**视频在线播放**（不用先整段下载）
 - **订阅源**：RSS 2.0／Atom／RDF、JSON Feed、阅读（Legado）规则源、图片 API 源
@@ -27,8 +27,17 @@
 - 容器结构（拿真实包逐字节核对过，不是照文档猜的）：
   `u32 magicLen + "PKGM"+版本号 + u32 count + count×(nameLen, name, offset, size) + payload`，
   其中 **offset 是相对 payload 起点**，payload 紧接在表后
-- 取哪个文件：优先 `project.json` 的 `file` 字段，没有就取「体积最大的媒体条目」；
-  包里常带 `preview.gif`，不会被误当成主媒体
+- 取哪个文件：优先 `project.json` 的 `file` 字段且**确实是媒体**；其次 `preview` 字段 /
+  `preview.gif`；都没有才退到「体积最大的媒体条目」
+- **两种 `type` 都实测过**：
+  | 样本 | 容器 version | 条目 | `file` | 结果 |
+  |---|---|---|---|---|
+  | 少女-哥伦比亚 | `PKGM0014` | 3 | `202611160541.mp4` | 直接导入 198,082,193 B 的 mp4 |
+  | 蕾米埃尔x挽昼 | `PKGM0020` | 143（scene.json + 43 个 .tex + 8 对 shader + 4 个 puppet .mdl + 字体） | `scene.json` | 手机渲染不了 Scene，取 `preview.gif`（873,797 B，GIF89a）当壁纸 |
+- **Scene／Web 包为什么只能出预览图**：它们的画面是 Wallpaper Engine 自己的 GPU 引擎
+  （shader + `.tex` 纹理容器 + puppet 骨骼）现算的，包里的 `.tex` 不是普通图片，
+  解出来也没法显示 —— 所以只认 WE 自己导出的 `preview.gif`；连预览都没有时明确报
+  「scene 包没法直接渲染，这个包也没有预览图」，而不是假装导入成功
 - 三条硬边界：声明体积超过上限时**写盘前**就拒；条目名只取 basename（`../` 出不去）；
   表区上限 64 KiB，被撑爆的包头直接判非法
 - 解出来的文件和压缩包导入落在同一处（`files/archives/`），去重、清理规则完全一样
@@ -197,7 +206,8 @@ Gradle 拿到 5xx 就整轮失败，会误报成 "plugin ... was not found"）�
 ### 测试
 
 `app/src/test` 覆盖最容易回归的几块：引擎几何／旋转、JPEG 缓存与清理、订阅解析
-（RSS/Atom/JSON Feed/图片 API）、`.mpkg` 解包（表解析／越界／超大／怪名字）。
+（RSS/Atom/JSON Feed/图片 API）、`.mpkg` 解包（表解析／越界／超大／怪名字／
+video 与 Scene 两种包的主条目选择）。**866 例 / 0 失败 / 7 跳过**。
 跑法是普通的 JVM 单测，不需要设备。
 
 真包回归：`MpkgImportTest` 里那条「real sample」用例只在样本文件存在时运行，

@@ -854,5 +854,6 @@
     <string name="toast_mpkg_added">Added %1$d item(s) from mpkg (%2$d failed)</string>
     <string name="toast_mpkg_nothing">These packages contain no usable image or video</string>
     <string name="toast_mpkg_failed">mpkg import failed: %1$s</string>
+    <string name="toast_mpkg_scene_only">Scene packages cannot be rendered here and this one has no preview image; import video-type packages, or ask for a build that includes a preview</string>
 </resources>
 

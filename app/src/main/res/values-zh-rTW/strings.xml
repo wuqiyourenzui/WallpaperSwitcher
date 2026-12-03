@@ -824,5 +824,6 @@
     <string name="toast_mpkg_added">已從 mpkg 新增 %1$d 項（%2$d 個失敗）</string>
     <string name="toast_mpkg_nothing">這些包裡沒有可用的圖片或影片</string>
     <string name="toast_mpkg_failed">mpkg 匯入失敗：%1$s</string>
+    <string name="toast_mpkg_scene_only">Scene 包沒法直接渲染，這個包也沒有預覽圖；先按影片類包匯入，或請作者匯出帶預覽的版本</string>
 </resources>
 

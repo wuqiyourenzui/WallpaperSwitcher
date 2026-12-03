@@ -839,5 +839,6 @@
     <string name="toast_mpkg_added">Добавлено %1$d из mpkg (ошибок: %2$d)</string>
     <string name="toast_mpkg_nothing">В этих пакетах нет пригодных изображений или видео</string>
     <string name="toast_mpkg_failed">Не удалось импортировать mpkg: %1$s</string>
+    <string name="toast_mpkg_scene_only">Пакеты Scene здесь не отрисовываются, а в этом ещё и нет превью; импортируйте пакеты типа video или возьмите сборку с превью</string>
 </resources>
 
