@@ -1,6 +1,7 @@
 package com.wallpaperswitcher.service
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -77,7 +78,15 @@ class WallpaperA11yService : AccessibilityService() {
         if (all.isEmpty()) return null
         val own = ArrayList<AccessibilityWindowInfo>(all.size)
         for (w in all) {
-            if (w.displayId == Display.DEFAULT_DISPLAY) own.add(w)
+            // getDisplayId 是 API 30 才有的（minSdk 26）。30 之前无障碍窗口
+            // 本身就只在默认屏上，直接收下即可 —— 不加这个版本判断，
+            // CI 的 lintDebug 会以 NewApi 直接 fail 掉构建。
+            val onDefaultDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                w.displayId == Display.DEFAULT_DISPLAY
+            } else {
+                true
+            }
+            if (onDefaultDisplay) own.add(w)
         }
         if (own.isEmpty()) return null
         val ordered = ArrayList<AccessibilityWindowInfo>(own.size * 3)

@@ -2,6 +2,7 @@ package com.wallpaperswitcher.engine
 
 import android.net.Uri
 import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import java.io.IOException
@@ -83,6 +84,9 @@ internal class SmbRangeReader {
  * 退化成下载。这里用 jcifs 的 [SmbRandomAccessFile]（SMB2 支持随机读），
  * ExoPlayer 拿到 Range 就 seek 到那个偏移读——和 HTTP 的 Range 语义一一对应。
  */
+// media3 的 DataSource/C.LENGTH_UNSET 都是 @UnstableApi：类上显式 opt-in，
+// 否则 CI 的 lintDebug 会以 14 条 UnsafeOptInUsageError 直接 fail（本机 lint 也一样）。
+@androidx.annotation.OptIn(UnstableApi::class)
 internal class SmbDataSource(
     private val user: String,
     private val password: String,
@@ -120,6 +124,7 @@ internal class SmbDataSource(
 }
 
 /** [SmbDataSource] 的工厂（ExoPlayer 每次 open 都要新建一个 DataSource）。 */
+@androidx.annotation.OptIn(UnstableApi::class)
 internal class SmbDataSourceFactory(
     private val user: String,
     private val password: String,
