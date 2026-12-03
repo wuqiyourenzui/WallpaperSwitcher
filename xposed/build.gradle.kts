@@ -15,22 +15,27 @@ android {
         versionName = "0.1"
     }
 
+    // 与 app 模块一致：原签名密钥不在版本库里，只有本机（有 keystore）才建 orig，
+    // CI 的干净 checkout 退回 AGP 默认 debug 签名。
+    val origKeystore = rootProject.file("tools/wps-debug.keystore")
     signingConfigs {
-        create("orig") {
-            storeFile = rootProject.file("tools/wps-debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+        if (origKeystore.exists()) {
+            create("orig") {
+                storeFile = origKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
         }
     }
 
     buildTypes {
         debug {
-            signingConfig = signingConfigs.getByName("orig")
+            signingConfigs.findByName("orig")?.let { signingConfig = it }
         }
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("orig")
+            signingConfigs.findByName("orig")?.let { signingConfig = it }
         }
     }
 
