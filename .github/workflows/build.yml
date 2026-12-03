@@ -23,6 +23,16 @@ jobs:
       with:
         gradle-version: '8.5'
 
+    - name: Probe plugin repos
+      run: |
+        V=2.0.21-1.0.28
+        P="com/google/devtools/ksp/com.google.devtools.ksp.gradle.plugin/$V/com.google.devtools.ksp.gradle.plugin-$V.pom"
+        for base in https://maven.aliyun.com/repository/gradle-plugin https://maven.aliyun.com/repository/google https://maven.aliyun.com/repository/public https://repo.huaweicloud.com/repository/maven https://repo.maven.apache.org/maven2 https://plugins.gradle.org/m2; do
+          printf "%-58s " "$base"
+          curl -s -o /dev/null -m 25 -w "%{http_code}\n" "$base/$P" || echo "curl-fail"
+        done
+
+
     - name: Run unit tests
       run: gradle testDebugUnitTest
 
