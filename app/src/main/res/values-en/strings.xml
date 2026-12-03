@@ -46,6 +46,14 @@
     <string name="theme_mode_dark">Dark</string>
 
     <string name="settings_switch_mode">Switch mode</string>
+
+
+
+
+    <string name="settings_recent_no_repeat_off">Off</string>
+    <string name="settings_recent_no_repeat_value">Last %1$d</string>
+    <string name="settings_recent_no_repeat_hint">In random mode, avoid media shown recently (random only - shuffle and sequential already avoid repeats)</string>
+    <string name="settings_recent_no_repeat">Skip recent picks</string>
     <string name="switch_mode_random">Random</string>
     <string name="switch_mode_sequential">Sequential</string>
     <string name="switch_mode_shuffle">Shuffle</string>
@@ -81,6 +89,13 @@
     <string name="settings_usage_access_hint">Tap to grant "Usage access", otherwise the button may stay hidden</string>
     <string name="settings_video_sound">Play video sound</string>
     <string name="settings_video_sound_hint">Play sound while the home screen is visible (muted elsewhere)</string>
+    <string name="settings_video_sound_volume">Wallpaper volume</string>
+    <string name="settings_video_sound_volume_hint">0–100%: a multiplier on the system media volume (never louder than it)</string>
+    <string name="settings_video_sound_independent">Independent volume</string>
+    <string name="settings_video_sound_independent_hint">Uses the alarm volume stream: the media volume keys and other apps no longer change the wallpaper loudness; the ceiling is the system alarm volume; headphones are preferred when connected</string>
+    <string name="settings_video_sound_alarm_volume">Alarm volume %1$d/%2$d</string>
+    <string name="settings_video_sound_alarm_open">Open system sound settings</string>
+    <string name="settings_video_sound_alarm_restore">A previous build may have left the alarm volume at max · restore to %1$d</string>
 
     <!-- Settings screen: lock screen -->
     <string name="settings_lock_timer">Locked-screen timed switching</string>
@@ -97,6 +112,12 @@
     <string name="settings_button_alpha">Transparency</string>
     <string name="settings_button_alpha_hint">Lower values make the button more transparent (default 10%)</string>
     <string name="settings_button_color">Button colour</string>
+    <string name="settings_button_size">Button size</string>
+    <string name="settings_button_size_hint" formatted="false">Drag to adjust, applied on release (48dp default)</string>
+    <string name="settings_button_gesture">Gestures</string>
+    <string name="settings_button_gesture_hint" formatted="false">Tap = next · quick double-tap = previous</string>
+    <string name="floating_previous_ok">Back to the previous wallpaper</string>
+    <string name="floating_previous_none">No previous wallpaper yet</string>
     <string name="button_color_custom">Custom</string>
     <string name="settings_button_text">Button text</string>
     <string name="settings_button_text_custom">Custom text</string>
@@ -123,6 +144,9 @@
 
     <!-- Settings screen: runtime log -->
     <string name="settings_section_logs">Runtime log</string>
+    <string name="settings_section_wallpaper">Wallpaper &amp; switching</string>
+    <string name="settings_section_media">Media &amp; storage</string>
+    <string name="settings_section_app">App &amp; appearance</string>
     <string name="settings_export_logs">Export runtime log</string>
     <string name="settings_export_logs_hint">Device info, settings and recent logs for troubleshooting</string>
     <string name="action_exporting">Exporting…</string>
@@ -143,7 +167,7 @@
     <string name="settings_section_power">Battery</string>
     <string name="settings_power_hint">Uses coroutine scheduling; battery use is very low.</string>
     <string name="settings_section_about">About</string>
-    <string name="about_version">Wallpaper Switcher v1.1</string>
+    <string name="about_version">Wallpaper Switcher %1$s</string>
     <string name="about_desc">A lightweight automatic wallpaper switcher with group management and several switch modes.</string>
 
     <!-- Durations / dialog actions -->
@@ -159,6 +183,10 @@
     <string name="duration_12h">12 hours</string>
     <string name="duration_24h">24 hours</string>
     <string name="action_cancel">Cancel</string>
+    <string name="online_archive_need_password">This archive is encrypted — a password is needed</string>
+    <string name="online_archive_wrong_password">Wrong password, please try again</string>
+    <string name="online_archive_verifying">Checking…</string>
+    <string name="online_archive_password_label">Archive password</string>
     <string name="action_ok">OK</string>
     <string name="interval_custom">Custom time</string>
     <string name="interval_seconds_label">Seconds</string>
@@ -249,6 +277,13 @@
     <string name="sort_media_first">Most items</string>
     <string name="sort_name">By name</string>
     <string name="sort_time">By date</string>
+    <string name="sort_desc">Desc</string>
+    <string name="sort_asc">Asc</string>
+    <string name="sort_by_size">Size</string>
+    <string name="sort_by_name">Name</string>
+    <string name="sort_default">Default</string>
+    <string name="sort_by_time">Time</string>
+    <string name="sort_by_created">Created</string>
     <string name="state_scanning_folders">Scanning folders…</string>
     <string name="folder_empty_scan">No folders with photos or videos were found</string>
     <string name="folder_empty_filter">No matching folders</string>
@@ -399,6 +434,16 @@
     <string name="group_days_weekdays">Weekdays</string>
     <!-- Per-group media type -->
     <string name="group_media_label">Media</string>
+
+
+
+
+    <string name="group_sort_label">Sort</string>
+    <string name="group_sort_newest">Newest first</string>
+    <string name="group_sort_oldest">Oldest first</string>
+    <string name="group_sort_video_first">Videos first</string>
+    <string name="group_sort_image_first">Images first</string>
+    <string name="group_sort_hint">Reorders this group only; sequential mode walks by time direction</string>
     <string name="group_media_both">Images and videos</string>
     <string name="group_media_image">Images only</string>
     <string name="group_media_video">Videos only</string>
@@ -415,6 +460,9 @@
     <string name="settings_video_play_to_end_repeats">Play count</string>
     <string name="settings_video_play_to_end_repeats_hint">Switch after the clip plays this many times (independent of timed switching); manual/unlock switches still act at once</string>
     <string name="settings_video_play_to_end_repeats_value">%1$d×</string>
+
+    <string name="settings_video_play_to_end_only_video">Videos only</string>
+    <string name="settings_video_play_to_end_only_video_hint">After each clip, switch only to another video/GIF (never to an image); keep playing if none</string>
     <string name="settings_video_play_to_end_repeats_input">Play count (positive integer)</string>
     <string name="settings_video_loop">Loop video</string>
     <string name="settings_video_loop_hint">Loop the video wallpaper; when off it plays once and holds the last frame</string>
@@ -439,6 +487,7 @@
     <string name="title_subscriptions">Subscriptions</string>
     <string name="nav_subscriptions">Subscriptions</string>
     <string name="rss_empty">No subscription yet. Tap the button below, or import your 阅读 (Legado) sources.</string>
+    <string name="rss_empty_hint">Add an RSS or web source to collect its images and videos into groups</string>
     <string name="rss_add">Add subscription</string>
     <string name="rss_import_legado">Import 阅读 (Legado) sources</string>
     <string name="rss_delete_title">Delete subscription</string>
@@ -458,10 +507,10 @@
     <string name="rss_edit_all_fields_hint">Mirrors the 阅读 source JSON: clearing a value removes the field, tap Save to apply.</string>
     <string name="rss_edit_field_key">Field name</string>
     <string name="rss_edit_add_field">Add field</string>
-    <string name="settings_rss_download_dir">Subscription download folder</string>
+    <string name="settings_rss_download_dir">Download folder (subscriptions + WebDAV)</string>
     <string name="settings_rss_download_dir_default">App-private folder (default, hidden from gallery)</string>
     <string name="settings_rss_download_dir_reset">Reset to default</string>
-    <string name="settings_rss_download_dir_saved">Folder updated: new imports go there</string>
+    <string name="settings_rss_download_dir_saved">Folder changed: new subscription and WebDAV files go here</string>
     <string name="settings_rss_download_dir_reset_done">Back to the app-private folder</string>
     <string name="rss_article">Article</string>
     <string name="rss_open_in_browser">Open in browser</string>
@@ -676,11 +725,17 @@
     <string name="rss_debug_copy">Copy report</string>
     <string name="rss_debug_copied">Report copied</string>
     <string name="online_netdisk_section">Network drives</string>
+    <string name="online_netdisk_group_display">Display</string>
+    <string name="online_netdisk_group_account">Account</string>
+    <string name="online_netdisk_group_connection">Connection</string>
     <string name="online_netdisk_add">Add network drive (WebDAV)</string>
     <string name="online_netdisk_none">No network drive added yet</string>
+    <string name="online_netdisk_empty_hint">Add a WebDAV address (NAS, cloud drive…) to use its files as wallpapers</string>
     <string name="online_netdisk_edit_title">Edit network drive</string>
     <string name="online_netdisk_name">Name (optional)</string>
-    <string name="online_netdisk_url_webdav">URL, e.g. http://192.168.1.10:5244/dav</string>
+    <string name="online_netdisk_url_webdav">URL, e.g. http:\/\/192.168.1.10:5244\/dav or smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_url_hint">http:\/\/192.168.1.10:5244\/dav or smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_address">Address</string>
     <string name="online_netdisk_path">Folder, e.g. /wallpapers</string>
     <string name="online_netdisk_user">Username</string>
     <string name="online_netdisk_password">Password (empty = keep current)</string>
@@ -691,6 +746,10 @@
     <string name="online_netdisk_testing">Testing…</string>
     <string name="online_netdisk_test_fail">Connection failed: %1$s</string>
     <string name="online_netdisk_browse_hint">Tap to browse the drive and pick an image/video as wallpaper</string>
+    <string name="online_netdisk_delete_confirm">Only the source settings are removed; wallpapers already added to groups stay.</string>
+    <string name="online_netdisk_delete_title">Delete this source?</string>
+    <string name="online_netdisk_save_failed">Could not save, please try again</string>
+    <string name="online_netdisk_invalid_url">Invalid address: http(s):\/\/ for WebDAV, smb:\/\/host\/share for SMB</string>
     <string name="online_browse_loading">Loading folder…</string>
     <string name="online_browse_empty">No usable images or videos here</string>
     <string name="online_browse_error">Failed to read: %1$s</string>
@@ -708,7 +767,7 @@
     <string name="online_viewer_downloading">Downloading to set as wallpaper…</string>
     <string name="online_viewer_buffering">Buffering…</string>
     <string name="online_viewer_play_failed">Playback failed: %1$s</string>
-    <string name="online_browse_search">Search this folder…</string>
+    <string name="online_browse_search">Search this folder and subfolders…</string>
     <string name="online_browse_load_more">Load more (left: %1$d)</string>
     <string name="online_browse_no_match">Nothing here matches “%1$s”</string>
     <string name="online_browse_search_deep">Search subfolders</string>
@@ -740,11 +799,55 @@
     <string name="online_group_create">New group…</string>
     <string name="online_group_name">Group name</string>
     <string name="online_group_progress">%1$s / %2$s (%3$d%%)</string>
-    <string name="settings_webdav_download_dir">WebDAV download folder</string>
-    <string name="settings_webdav_download_dir_default">App-private folder (default)</string>
-    <string name="settings_webdav_download_dir_reset">Reset to default</string>
+    <string name="settings_current_dir">Current folder</string>
     <string name="online_viewer_add_to_group_count">Add to group (%1$d)</string>
     <string name="online_browse_added_count">Added: %1$d</string>
     <string name="online_browse_added_partial">Added %1$d, failed %2$d</string>
+    <string name="video_fullscreen">Full screen</string>
+    <string name="video_exit_fullscreen">Exit full screen</string>
+    <string name="rss_blocked_no_group">The target group no longer exists — pick or create one first</string>
+    <string name="online_error_credential_lost">The saved password can no longer be read (common after clearing app data or moving to a new phone). Please enter it again.</string>
+    <string name="online_browse_folder_count">%1$d folders</string>
+    <string name="online_browse_file_count">%1$d files</string>
+    <string name="online_browse_empty_short">Empty folder</string>
+    <string name="online_browse_archive_unsupported">This archive format is not supported yet (zip / cbz for now)</string>
+    <string name="online_browse_archive_encrypted">This archive is encrypted and not supported yet</string>
+    <string name="online_browse_archive_no_media">No displayable images or videos in this archive (split or unsupported format?)</string>
+    <string name="online_browse_archive_open_first">Open the archive first, then select images or videos inside</string>
+    <string name="online_browse_more">More</string>
+    <string name="online_browse_select_all">Select all</string>
+    <string name="online_browse_select_none">Clear selection</string>
+    <string name="online_browse_view_switch">Switch view</string>
+    <string name="online_browse_view_list">List</string>
+    <string name="online_browse_view_grid">Grid</string>
+    <string name="sort_direction">Direction</string>
+    <string name="online_browse_retry">Retry</string>
+    <string name="online_browse_refresh_failed">Refresh failed: check the network or whether the folder still exists</string>
+    <string name="online_browse_show_hidden">Show hidden items</string>
+    <string name="online_netdisk_show_password">Show password</string>
+    <string name="online_netdisk_hide_password">Hide password</string>
+    <string name="online_netdisk_password_unreadable">The saved password cannot be read (device change or cleared data). Enter it again</string>
+    <string name="online_browse_search_indexing">Indexing %1$d/%2$d folders…</string>
+    <string name="online_browse_search_results_count">%1$d result(s)</string>
+    <string name="online_browse_search_empty">No matches</string>
+    <string name="a11y_service_label">Wallpaper Switch · Foreground</string>
+    <string name="a11y_service_desc">Reads only which app is in the foreground (never screen content) so the floating button shows on the home screen and hides elsewhere. Needed for system-level tools such as Scene, HyperIsland and KernelSU.</string>
+    <string name="settings_blur">Blur</string>
+    <string name="settings_blur_hint">Softens image wallpapers (videos are unaffected; super-resolution yields to sharpening while on)</string>
+    <string name="settings_blur_strength">Blur strength</string>
+    <string name="rss_edit_type_api">Image API</string>
+    <string name="rss_edit_url_api">Endpoint</string>
+    <string name="rss_edit_url_api_hint">One endpoint per line, e.g. https://t.alcy.cc/json?mp=4; lines starting with # are ignored</string>
+    <string name="rss_edit_api_categories">Categories</string>
+    <string name="rss_api_category_all">All %1$d</string>
+    <string name="rss_api_video_item">Video</string>
+    <string name="rss_edit_limits">Fetch limits (blank = default)</string>
+    <string name="rss_edit_max_per_fetch">Items per fetch</string>
+    <string name="rss_edit_max_per_fetch_hint">Max items stored per refresh; image API defaults to 32</string>
+    <string name="rss_edit_keep_count">Items kept</string>
+    <string name="rss_edit_keep_count_hint">Max items kept per source, oldest are dropped; never below the per-fetch limit</string>
+    <string name="rss_edit_cooldown_minutes">Auto-refresh interval (minutes)</string>
+    <string name="rss_edit_cooldown_hint">Minimum gap between automatic refreshes when opening the list; 0 = no limit</string>
+    <string name="rss_edit_limit_none">No limit</string>
 </resources>
 

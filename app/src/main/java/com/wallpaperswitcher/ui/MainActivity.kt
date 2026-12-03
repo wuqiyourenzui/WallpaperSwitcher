@@ -46,6 +46,10 @@ class MainActivity : ComponentActivity() {
             sharePayload.value = parseShareIntent(intent)
         }
 
+        // 帧耗时诊断（仅 debug 构建）：这里绑定输出文件，onStart/onStop 开关采样。
+        // 汇总落在 Android/data/<包名>/files/framestats.log —— 本机读不到 logcat 里的
+        // 第三方日志，落文件才能事后核对（见 FrameJank 的注释）。
+        com.wallpaperswitcher.util.FrameJank.install(applicationContext)
         setContent {
             val vm: WallpaperViewModel = viewModel()
             val themeColor by vm.themeColor.collectAsStateWithLifecycle()
@@ -82,15 +86,24 @@ class MainActivity : ComponentActivity() {
                 darkTheme = ThemeMode.from(themeMode).isDark(),
                 themeColorHex = themeColor
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
+                // Miuix 主题套在 Surface 外层：底栏等已迁移的 Miuix 组件从这里取
+                // 自己的配色，未迁移的 Material3 组件继续用外层主题，两者共存。
+                com.wallpaperswitcher.ui.theme.HiMiuixTheme(
+                    darkTheme = ThemeMode.from(themeMode).isDark(),
+                    accentHex = themeColor,
                 ) {
-                    WallpaperSwitcherApp(
-                        viewModel = vm,
-                        sharePayload = sharePayload.value,
-                        onShareHandled = { sharePayload.value = null },
-                    )
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        // 页面底色跟随 Miuix 的 background（浅灰）：卡片是纯白，
+                        // 这样卡片才有"浮起来"的层次（见 GroupCard / SettingsSection）。
+                        color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.background
+                    ) {
+                        WallpaperSwitcherApp(
+                            viewModel = vm,
+                            sharePayload = sharePayload.value,
+                            onShareHandled = { sharePayload.value = null },
+                        )
+                    }
                 }
             }
         }
@@ -149,6 +162,11 @@ class MainActivity : ComponentActivity() {
         // engine one also re-evaluates its own bookkeeping.
         FloatingSwitchButton.hideShared()
         LiveWallpaperService.dismissFloatingButtonIfAny()
+        // 这里再置一次"应用在前台"：有的 ROM 用"上滑手势 → 又滑回来"时
+        // 不一定重新走 onStart，但 onResume 一定会来。少了这一句，引擎侧那个
+        // 前台标志会停在 false，悬浮按钮的看门狗就可能把按钮放到本应用界面上
+        // （用户报告："上滑不退出应用、悬钮不消失"）。
+        LiveWallpaperService.setAppForeground(true)
         // Re-evaluate the floating button (e.g. right after the user granted
         // the overlay permission in system settings) so it appears without
         // having to leave and re-enter the desktop.
@@ -173,10 +191,25 @@ class MainActivity : ComponentActivity() {
         // for a moment after the app opened. Also keeps the decode/render work
         // paused while the app covers the wallpaper.
         LiveWallpaperService.setAppForeground(true)
+        // 同一件事的**进程级**版本：悬浮按钮的看门狗读的是 AppForegroundGate，
+        // 别让它 4 秒后过期（见 appForegroundKeepAlive）。
+        markAppForeground()
+        appForegroundHandler.removeCallbacks(appForegroundKeepAlive)
+        appForegroundHandler.postDelayed(appForegroundKeepAlive, APP_FOREGROUND_REFRESH_MS)
+        // 帧耗时采样（见 FrameJank，release 里是空操作）。
+        // 用 decorView.post 而不是直接 attach：onStart 时窗口可能还没 attach 到
+        // WindowManager，addOnFrameMetricsAvailableListener 会抛异常并被吞掉 ——
+        // 结果就是"一条采样都没有"，比报错更难查。
+        window.decorView.post { com.wallpaperswitcher.util.FrameJank.attach(window) }
     }
 
     override fun onStop() {
         super.onStop()
+        // onPause 已经解除过；这里只是**停掉续期循环**，防止 Activity 被
+        // 系统直接 stop（没走 onPause）时定时器还在给闸门续期。
+        appForegroundHandler.removeCallbacks(appForegroundKeepAlive)
+        // 帧耗时采样随窗口离开前台结束（见 FrameJank，release 里是空操作）。
+        com.wallpaperswitcher.util.FrameJank.detach()
         // The app keeps running in the background for the wallpaper timers, and
         // its decoded thumbnails used to stay cached the whole time (measured
         // 92-115MB with the launcher in front). Drop them a minute after the UI
@@ -202,6 +235,9 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         AppLog.d(TAG, "onPause: UI left the foreground")
         LiveWallpaperService.setAppForeground(false)
+        // 闸门同样要在**过场这一拍**解除（onStop 会晚 1 秒多），否则回到桌面后
+        // 悬浮按钮要等闸门自然过期才回来。
+        releaseAppForeground()
         // The desktop timer idles after its one switch while the app is in the
         // foreground (see the app-foreground gate in WallpaperSwitchService):
         // wake it now so the desktop resumes its normal interval immediately
@@ -209,7 +245,46 @@ class MainActivity : ComponentActivity() {
         WallpaperSwitchService.poke(this)
     }
 
+    /**
+     * 「本应用 UI 在前台」闸门的续期器。
+     *
+     * [com.wallpaperswitcher.engine.AppForegroundGate] 是一个**带时限**的闸门
+     * （4 秒），而这个项目的重构里 `mark()` 曾经一个调用点都没有 —— 闸门永远是
+     * false，悬浮按钮在应用界面里是否消失就只剩 UsageStats 一条路，而那条路在
+     * "从桌面切回应用"时会沿用缓存里的 launcher，于是按钮一直盖在界面上
+     * （用户报告：应用没完全退出，再进来悬钮一直出现）。
+     *
+     * onStart 里起、onStop 里停，每 2 秒续一次（闸门 4 秒，留一半余量）：只要
+     * 界面在前台，闸门就不会过期。
+     */
+    private val appForegroundHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private val appForegroundKeepAlive = object : Runnable {
+        override fun run() {
+            markAppForeground()
+            appForegroundHandler.postDelayed(this, APP_FOREGROUND_REFRESH_MS)
+        }
+    }
+
+    private fun markAppForeground() {
+        com.wallpaperswitcher.engine.AppForegroundGate.mark(
+            foreground = true,
+            nowMs = android.os.SystemClock.elapsedRealtime(),
+        )
+    }
+
+    private fun releaseAppForeground() {
+        appForegroundHandler.removeCallbacks(appForegroundKeepAlive)
+        com.wallpaperswitcher.engine.AppForegroundGate.mark(
+            foreground = false,
+            nowMs = android.os.SystemClock.elapsedRealtime(),
+        )
+    }
+
     private companion object {
         private const val TAG = "MainActivity"
+
+        /** 闸门有效期 4 秒，2 秒续一次，前台期间不会过期。 */
+        private const val APP_FOREGROUND_REFRESH_MS = 2_000L
     }
 }

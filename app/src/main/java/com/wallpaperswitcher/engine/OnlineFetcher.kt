@@ -13,11 +13,13 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -50,6 +52,49 @@ internal object OnlineFetcher {
     private const val CONNECT_TIMEOUT_SECONDS = 15L
     private const val READ_TIMEOUT_SECONDS = 30L
     private const val CALL_TIMEOUT_SECONDS = 90L
+
+    /**
+     * 下载尝试次数：网络抖动/断流重试，续传不从头来。
+     *
+     * 原来只有 3 次、且两次尝试之间**没有等待**——网盘网关被限流的瞬间会连着失败
+     * 三次，用户看到的就是「下到一半停了」。多给一次机会并拉开间隔（见
+     * [downloadBackoffMs]）才能真正吃掉瞬时抖动。
+     */
+    private const val DOWNLOAD_ATTEMPTS = 5
+
+    /**
+     * 连续被服务端"拒"（404 / 429 / 5xx）时的退避：1s、2s、4s、8s，封顶 8s。
+     *
+     * 为什么 404 也要退避：PikPak 这类网盘网关在速率超限时**不返回 429，而是把请求
+     * 当成不存在的资源回 404**。实测一批 122 张图，失败序号是连续区间
+     * （14-25、38-49、60-70、81-93、107-119），正好是"打得太快 → 被限流一段"。
+     * 以前 404 被判成不可重试，那一整段就直接失败，用户看到的就是"只下载了一半"。
+     */
+    internal fun throttleBackoffMs(consecutiveRejects: Int): Long {
+        val n = consecutiveRejects.coerceIn(1, 4)
+        return (1000L shl (n - 1)).coerceAtMost(8000L)
+    }
+
+    /** 第 n 次尝试失败后的等待（线性退避）：500/1000/1500ms。 */
+    private const val DOWNLOAD_RETRY_BACKOFF_MS = 500L
+
+    /** 退避毫秒数（纯函数，单测覆盖；attempt 从 1 开始）。 */
+    internal fun downloadBackoffMs(attempt: Int): Long =
+        DOWNLOAD_RETRY_BACKOFF_MS * attempt.coerceAtLeast(1)
+
+    /** 下载的读超时：媒体 CDN 会刻意限速，比列表请求宽松得多。 */
+    private const val DOWNLOAD_READ_TIMEOUT_SECONDS = 120L
+
+    /**
+     * WebDAV 目录列表的读超时/总时长：一万多条的目录，PROPFIND 的响应体要几 MB，
+     * 30 秒的共享超时经常刚好卡在边界上（日志里的 `WEBDAV browse failed:
+     * SocketTimeoutException`）。
+     */
+    private const val WEBDAV_READ_TIMEOUT_SECONDS = 90L
+    private const val WEBDAV_CALL_TIMEOUT_SECONDS = 180L
+
+    /** 单次尝试的拷贝上限（与订阅源下载同值）：卡死的连接不能无限占用。 */
+    private const val DOWNLOAD_COPY_TIMEOUT_MS = 5 * 60 * 1000L
     
     private const val TAG = "OnlineFetcher"
 
@@ -66,12 +111,22 @@ internal object OnlineFetcher {
     )
     private const val IOLIU_HOME = "https://bing.ioliu.cn/"
 
-    private val PROPFIND_BODY = """
-        <?xml version="1.0" encoding="utf-8"?>
-        <D:propfind xmlns:D="DAV:"><D:prop>
-        <D:getlastmodified/><D:getcontentlength/><D:resourcetype/>
-        </D:prop></D:propfind>
-    """.trimIndent()
+    /**
+     * 目录列表请求体直接复用 [WebDavProps.PROPFIND_BODY]：以前这里自己维护一份，
+     * 少了 `getcontenttype`，于是同步路径对「没有扩展名的媒体」和「Content-Type
+     * 是目录的条目」都判不出来（浏览页用的是 WebDavProps 那份，所以两边行为不一致）。
+     */
+    private val PROPFIND_BODY = WebDavProps.PROPFIND_BODY
+
+    /**
+     * 保活连接池：下载一批图时**复用同一条 TLS 连接**。
+     *
+     * 共享的 [client] 用 `ConnectionPool(0, 1ms)`（列表请求一天几次，不值得养连接），
+     * 但那对「一次导入几十张」是灾难：每张图都要重新 TCP + TLS 握手，PikPak 这种
+     * Cloudflare 前端单次握手就要几百毫秒，20 张图光握手就白等十几秒。
+     * 30 秒空闲后自然回收，不会让 radio 一直醒着。
+     */
+    private val keepAlivePool = ConnectionPool(5, 30L, TimeUnit.SECONDS)
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -86,6 +141,44 @@ internal object OnlineFetcher {
             .connectionPool(ConnectionPool(0, 1L, TimeUnit.MILLISECONDS))
             .build()
     }
+
+    /**
+     * 下载专用客户端：**去掉总时长上限**（[client] 上的 90 秒 callTimeout 会把
+     * 几十上百 MB 的视频从中途掐断），读超时放宽到 120 秒。其余（连接池、重定向、
+     * 认证头由请求携带）沿用共享实例。
+     */
+    private val downloadClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(DOWNLOAD_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            // 下载走 HTTP/1.1：网盘网关（PikPak 的 dav 前端就在 Cloudflare 后面）
+            // 在 HTTP/2 上经常中途 RST_STREAM，OkHttp 抛的是一条看不出原因的
+            // IOException（日志里只剩 "network"），单连接既传响应头又传几十 MB
+            // 的 body 时最容易踩到。列表请求仍用共享的 h2 客户端。
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(keepAlivePool)
+            .build()
+    }
+
+    /**
+     * WebDAV 专用客户端：**HTTP/1.1**。
+     *
+     * 网盘网关（PikPak 的 dav 前端在 Cloudflare 后面）在 HTTP/2 上会毫无征兆地
+     * 甩 RST_STREAM，OkHttp 侧抛 StreamResetException —— 日志里成片的
+     * `WEBDAV browse failed: StreamResetException` 和下载的 `reason=network` 就是它。
+     * h1.1 下单条连接不会因为多路复用被重置，列表和下载都稳得多。
+     */
+    private val webDavClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(WEBDAV_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .callTimeout(WEBDAV_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(keepAlivePool)
+            .build()
+    }
+
+    /** url -> 远端对象的校验值（ETag/Last-Modified）：续传时用 If-Range 证明没换过。 */
+    private val downloadValidators = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** A remote file that can be downloaded. */
     data class RemoteItem(
@@ -246,7 +339,7 @@ internal object OnlineFetcher {
                 PROPFIND_BODY.toRequestBody("application/xml; charset=utf-8".toMediaType()),
             )
             .build()
-        client.newCall(request).execute().use { response ->
+        webDavClient.newCall(request).execute().use { response ->
             checkStatus(response, "WEBDAV")
             val xml = response.peekBody(MAX_LISTING_BYTES).string()
             val entries = try {
@@ -263,9 +356,12 @@ internal object OnlineFetcher {
             val base = URI(collection)
             entries
                 .filter { entry ->
-                    !OnlineSourceRules.looksLikeWebDavDirectory(entry.href) &&
-                        OnlineSourceRules.mediaExtension(entry.href, null, includeVideos) != null
+                    // 统一准入：只放行图片/视频，垃圾文件与"伪装成图片的 HTML"都挡掉。
+                    OnlineSourceRules.isMediaEntry(entry.href, entry.contentType, includeVideos)
                 }
+                // 只接受与配置 collection 同 scheme/host/port 的条目：requestBuilder()
+                // 会把 Basic 口令附到最终 URL 上，跨主机 href 等于把口令交出去。
+                .filter { entry -> sameOrigin(base, resolveHref(base, entry.href)) }
                 .sortedByDescending { it.lastModifiedMs }
                 .map { entry ->
                     RemoteItem(
@@ -393,6 +489,20 @@ internal object OnlineFetcher {
      * Download one item into [targetDir]. For a URL source ([useValidators])
      * the previous ETag / Last-Modified is sent, so an unchanged endpoint
      * answers 304 and nothing is transferred.
+     *
+     * 与**订阅源视频下载**（[com.wallpaperswitcher.engine.RssMediaImporter]）对齐：
+     *
+     *  - **不带总时长上限的客户端**：网盘里的片子动辄几十上百 MB，原来那个 90 秒
+     *    `callTimeout` 会在下到一半时直接掐断（订阅那条早就改成 0 了）；
+     *  - **断点续传**：按 URL 固定临时文件名，重试时发 `Range: bytes=<已下>-`，
+     *    并用 `If-Range` 证明远端对象没变（变了服务端回 200，就从头下，绝不把两个
+     *    版本的字节拼成一个坏文件）；
+     *  - **重试**：网络/5xx/超时/不完整重试；403/类型不符/超限不重试；404 前两次也重试
+     *    （网关限流会把它伪装成 404，见 [throttleBackoffMs]）；
+     *  - **完整性校验**：服务端给了 Content-Length 就必须下满，否则当可重试错误，
+     *    别把"只有前几帧"的残缺视频存成壁纸（表现为黑屏但有声音）；
+     *  - **进度节流**：200ms 一次（原来每个 64KB 块都回调，300MB 的视频会向
+     *    分组页推几千次状态）。
      */
     suspend fun download(
         source: OnlineSource,
@@ -408,80 +518,357 @@ internal object OnlineFetcher {
         /** 下载进度回调（已写字节, 总字节；总字节 0 = 服务端没给 Content-Length）。 */
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Download = withContext(Dispatchers.IO) {
+        // SMB（网上邻居）：走自己的流式下载，不进下面的 HTTP 重试/续传/Range 逻辑。
+        if (SmbClient.isSmb(item.url)) {
+            return@withContext downloadFromSmb(
+                source = source,
+                password = password,
+                item = item,
+                targetDir = targetDir,
+                maxBytes = maxBytes,
+                onProgress = onProgress,
+            )
+        }
         if (!targetDir.exists() && !targetDir.mkdirs()) {
             return@withContext Download.Failure("storage")
         }
         val credentials = OnlineSourceRules.basicAuthHeader(source.username, password)
-        try {
-            val builder = requestBuilder(item.url, credentials, referer).get()
-            if (useValidators) {
-                if (source.etag.isNotEmpty()) builder.header("If-None-Match", source.etag)
-                if (source.lastModified.isNotEmpty()) {
-                    builder.header("If-Modified-Since", source.lastModified)
+        // 临时文件按 URL 固定命名（不是 createTempFile）：续传要在下一次尝试里找回
+        // 已经下到一半的字节。
+        val temp = File(targetDir, "dl_" + Hashes.sha256Hex(item.url).take(16) + ".tmp")
+        var reason = "network"
+        var attempt = 0
+        // 最近一次尝试的落盘字节数/声明总长：失败日志里带上它，才能区分
+        // 「一次都没连上」和「真的下到一半断了」。
+        var lastDone = 0L
+        var lastTotal = 0L
+        var lastDetail = ""
+        // 连续"被拒"（限流伪装成 404 等）：连着被拒就成倍拉长等待，一旦下载成功立刻归零。
+        var consecutiveRejects = 0
+        val trackedProgress: (Long, Long) -> Unit = { done, total ->
+            lastDone = done
+            if (total > 0L) lastTotal = total
+            onProgress(done, total)
+        }
+        while (attempt < DOWNLOAD_ATTEMPTS) {
+            attempt++
+            val result = try {
+                attemptDownload(
+                    item = item,
+                    credentials = credentials,
+                    source = source,
+                    temp = temp,
+                    useValidators = useValidators,
+                    referer = referer,
+                    maxBytes = maxBytes,
+                    includeVideos = includeVideos,
+                    attempt = attempt,
+                    onProgress = trackedProgress,
+                    // 调用方取消（离开页面/被替换的下载）时必须立刻停：
+                    // 每读一块问一次，别等下完再发现没人要了。
+                    isCancelled = { !isActive },
+                )
+            } catch (t: FetchException) {
+                temp.delete()
+                return@withContext Download.Failure(t.reason)
+            } catch (t: Throwable) {
+                lastDetail = t.javaClass.simpleName + ": " + (t.message ?: "-")
+                DownloadAttempt.Fail(classify(t), retryable = true)
+            }
+            when (result) {
+                is DownloadAttempt.Ok -> return@withContext result.result
+                DownloadAttempt.NotModified -> return@withContext Download.NotModified
+                is DownloadAttempt.Fail -> {
+                    reason = result.reason
+                    if (!result.retryable) {
+                        // 取消/中断时保留已下的字节（下一次点同一个文件可以续传），
+                        // 其余失败把半截临时文件清掉，别在应用目录里留垃圾。
+                        if (!result.keepPartial) temp.delete()
+                        return@withContext Download.Failure(reason)
+                    }
+                    if (reason == "not_found" || reason == "rate_limited" || reason == "server") {
+                        consecutiveRejects++
+                    } else {
+                        consecutiveRejects = 0
+                    }
+                    AppLog.w(
+                        TAG,
+                        "download attempt $attempt/$DOWNLOAD_ATTEMPTS failed ($reason) " +
+                            "after=$lastDone/$lastTotal rejects=$consecutiveRejects" +
+                            (if (lastDetail.isEmpty()) "" else " ex=$lastDetail") +
+                            ": " + item.url.takeLast(60),
+                    )
+                    // 排队重试前的退避：网关限流是「秒级」的，连着撞三次等于一次。
+                    // 被拒（而不是断流）时按连续次数成倍退避，给限流窗口让路。
+                    if (attempt < DOWNLOAD_ATTEMPTS) {
+                        val wait = if (consecutiveRejects > 0) {
+                            throttleBackoffMs(consecutiveRejects)
+                        } else {
+                            downloadBackoffMs(attempt)
+                        }
+                        delayInFetcher(wait)
+                    }
                 }
             }
-            client.newCall(builder.build()).execute().use { response ->
-                if (response.code == 304) return@withContext Download.NotModified
-                if (!response.isSuccessful) {
-                    throw FetchException(httpReason(response.code), response.code)
+        }
+        temp.delete()
+        Download.Failure(reason)
+    }
+
+    /** 下载重试前的等待（挂起点，取消时立刻抛出）。 */
+    private suspend fun delayInFetcher(ms: Long) {
+        kotlinx.coroutines.delay(ms)
+    }
+
+    /** 单次下载尝试的结果（续传/重试由 [download] 的外层循环决定）。 */
+    private sealed class DownloadAttempt {
+        class Ok(val result: Download.Success) : DownloadAttempt()
+        data object NotModified : DownloadAttempt()
+        class Fail(
+            val reason: String,
+            val retryable: Boolean,
+            /** true = 临时文件里的半截数据还能续传，别删。 */
+            val keepPartial: Boolean = false,
+        ) : DownloadAttempt()
+    }
+
+    /** 一次 GET（可能带 Range 续传）。不删除临时文件：外层决定续传还是丢弃。 */
+    private fun attemptDownload(
+        item: RemoteItem,
+        credentials: String?,
+        source: OnlineSource,
+        temp: File,
+        useValidators: Boolean,
+        referer: String?,
+        maxBytes: Long,
+        includeVideos: Boolean,
+        /** 第几次尝试（1 起）：404 只在前两次重试，避免真·失效链接白等。 */
+        attempt: Int,
+        onProgress: (Long, Long) -> Unit,
+        isCancelled: () -> Boolean,
+    ): DownloadAttempt {
+        val attemptStartedAt = android.os.SystemClock.elapsedRealtime()
+        val already = if (temp.exists()) temp.length() else 0L
+        val builder = requestBuilder(item.url, credentials, referer)
+            // 显式要求不压缩：OkHttp 默认加 Accept-Encoding: gzip 并透明解压，
+            // 于是 body.contentLength() 拿到的是压缩后的长度，和写盘的字节数对不上，
+            // 「完整性校验」会把已经下完的文件误判成残缺而反复重下。
+            .header("Accept-Encoding", "identity")
+            .get()
+        // 只有"从头下"才发条件请求：带 Range 时用 If-Range 表达"对象没变就续"。
+        if (useValidators && already <= 0L) {
+            if (source.etag.isNotEmpty()) builder.header("If-None-Match", source.etag)
+            if (source.lastModified.isNotEmpty()) {
+                builder.header("If-Modified-Since", source.lastModified)
+            }
+        }
+        if (already > 0L) {
+            builder.header("Range", "bytes=$already-")
+            downloadValidators[item.url]?.let { builder.header("If-Range", it) }
+        }
+        downloadClient.newCall(builder.build()).execute().use { response ->
+            if (response.code == 304) return DownloadAttempt.NotModified
+            if (response.code == 416) {
+                // 临时文件已经到/超过远端长度：丢掉重来，别在这里死循环。
+                AppLog.w(TAG, "range not satisfiable, restarting: ${item.url.takeLast(50)}")
+                temp.delete()
+                return DownloadAttempt.Fail("range", retryable = true)
+            }
+            if (!response.isSuccessful) {
+                val code = response.code
+                // 4xx 再试也一样（408/429 是"稍后再来"）。
+                // 404/410：网盘网关限流时会伪装成"资源不存在"，前两次照样重试。
+                val notFoundMaybeThrottled = (code == 404 || code == 410) && attempt <= 2
+                val retryable = code >= 500 || code == 408 || code == 429 || notFoundMaybeThrottled
+                if (notFoundMaybeThrottled) {
+                    AppLog.w(TAG, "HTTP $code on ${item.url.takeLast(50)} (maybe throttling, retrying)")
                 }
-                val body = response.body ?: throw FetchException("empty", response.code)
-                val expectedBytes = body.contentLength().coerceAtLeast(0L)
-                val extension =
-                    OnlineSourceRules.mediaExtension(
-                        item.url, response.header("Content-Type"), includeVideos
-                    ) ?: throw FetchException("not_image", response.code)
-                if (body.contentLength() > maxBytes) {
-                    throw FetchException("too_large", response.code)
-                }
-                val temp = File.createTempFile("dl_", ".tmp", targetDir)
-                val digest = Hashes.sha256Digest()
-                var total = 0L
-                try {
-                    body.byteStream().use { input ->
-                        FileOutputStream(temp).use { output ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                total += read
-                                if (total > maxBytes) {
-                                    throw FetchException("too_large", response.code)
-                                }
-                                digest.update(buffer, 0, read)
-                                output.write(buffer, 0, read)
-                                onProgress(total, expectedBytes)
-                            }
-                        }
+                return DownloadAttempt.Fail(httpReason(code), retryable)
+            }
+            val body = response.body ?: return DownloadAttempt.Fail("empty", retryable = true)
+            // 远端对象变了（If-Range 被拒）→ 服务端回 200：下面用 resume=false 重写。
+            val resume = already > 0L && response.code == 206
+            if (already > 0L && response.code == 200) {
+                AppLog.d(TAG, "remote object changed, restarting: ${item.url.takeLast(40)}")
+                downloadValidators.remove(item.url)
+            }
+            response.header("ETag")?.let { downloadValidators[item.url] = it }
+                ?: response.header("Last-Modified")?.let { downloadValidators[item.url] = it }
+            val extension =
+                OnlineSourceRules.mediaExtension(
+                    item.url, response.header("Content-Type"), includeVideos
+                ) ?: return DownloadAttempt.Fail("not_image", retryable = false)
+            val base = if (resume) already else 0L
+            val declared = body.contentLength()
+            val total = if (declared > 0L) base + declared else 0L
+            if (base + declared > maxBytes || (declared > 0L && declared > maxBytes)) {
+                return DownloadAttempt.Fail("too_large", retryable = false)
+            }
+            val digest = Hashes.sha256Digest()
+            if (resume) {
+                // 续传：摘要先吃进磁盘上已有的字节，最终 hash 才是整份文件的。
+                temp.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        digest.update(buffer, 0, read)
                     }
-                } catch (t: Throwable) {
-                    temp.delete()
-                    throw t
                 }
-                if (total <= 0L) {
-                    temp.delete()
-                    throw FetchException("empty", response.code)
+            }
+            var written = 0L
+            var lastReportAt = 0L
+            val copied = body.byteStream().use { input ->
+                FileOutputStream(temp, resume).use { output ->
+                    StreamCopy.copy(
+                        input = input,
+                        output = output,
+                        maxBytes = (maxBytes - base).coerceAtLeast(0L),
+                        deadlineAtMs = android.os.SystemClock.elapsedRealtime() +
+                            DOWNLOAD_COPY_TIMEOUT_MS,
+                        nowMs = { android.os.SystemClock.elapsedRealtime() },
+                        isCancelled = isCancelled,
+                        onChunk = { buffer, read ->
+                            digest.update(buffer, 0, read)
+                            written += read
+                            val nowAt = android.os.SystemClock.elapsedRealtime()
+                            if (DownloadProgress.shouldReport(nowAt, lastReportAt)) {
+                                lastReportAt = nowAt
+                                onProgress(base + written, total)
+                            }
+                        },
+                    )
                 }
-                val hash = Hashes.finishHex(digest)
+            }
+            // 收尾补报：最后一次节流之后剩下的字节也要让进度走到底。
+            if (written > 0L) onProgress(base + written, total)
+            if (copied.timedOut) {
+                if (!resume) temp.delete()
+                return DownloadAttempt.Fail("timeout", retryable = true)
+            }
+            if (copied.cancelled) {
+                // 取消不是失败：保留已下的字节（下次可续），也不要重试。
+                return DownloadAttempt.Fail("cancelled", retryable = false, keepPartial = true)
+            }
+            if (copied.exceededLimit) {
+                temp.delete()
+                return DownloadAttempt.Fail("too_large", retryable = false)
+            }
+            if (written <= 0L) {
+                if (!resume) temp.delete()
+                return DownloadAttempt.Fail("empty", retryable = true)
+            }
+            // 完整性：服务端声明了长度就必须下满，否则留着 temp 让下一次续传。
+            if (total > 0L && base + written < total) {
+                AppLog.w(
+                    TAG,
+                    "incomplete download (${base + written}/$total): ${item.url.takeLast(50)}",
+                )
+                return DownloadAttempt.Fail("incomplete", retryable = true)
+            }
+            // 每个文件的真实速率：用户抱怨"下载慢"时，这一行直接给出结论
+            // （是链路慢、还是每条都在重新握手、还是服务端限速）。
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - attemptStartedAt)
+                .coerceAtLeast(1L)
+            AppLog.d(
+                TAG,
+                "downloaded ${base + written} bytes in ${elapsed}ms " +
+                    "(${(written * 1000L / elapsed) / 1024L} KB/s" +
+                    (if (resume) ", resumed from $already" else "") + "): " +
+                    item.url.takeLast(40),
+            )
+            downloadValidators.remove(item.url)
+            return DownloadAttempt.Ok(
                 Download.Success(
                     file = temp,
-                    contentHash = hash,
+                    contentHash = Hashes.finishHex(digest),
                     extension = extension,
                     etag = response.header("ETag").orEmpty(),
                     lastModified = response.header("Last-Modified").orEmpty(),
                 )
-            }
-        } catch (t: FetchException) {
-            Download.Failure(t.reason)
-        } catch (t: Throwable) {
-            Download.Failure(classify(t))
+            )
         }
     }
 
 
+    /**
+     * SMB 下载：流式写临时文件 + 边写边算摘要，成功后交给 [com.wallpaperswitcher.engine.OnlineSync]
+     * 的 `storeDownloaded` 改名入库（和 HTTP 路径同一个收尾）。
+     *
+     * 只重试 [SMB_DOWNLOAD_ATTEMPTS] 次：SMB 失败基本是"NAS 睡着 / 网络断了"，
+     * 重试价值低，再重试只会让用户干等。
+     */
+    private suspend fun downloadFromSmb(
+        source: OnlineSource,
+        password: String,
+        item: RemoteItem,
+        targetDir: File,
+        maxBytes: Long,
+        onProgress: (Long, Long) -> Unit,
+    ): Download = withContext(Dispatchers.IO) {
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            return@withContext Download.Failure("storage")
+        }
+        val temp = File(targetDir, "dl_" + Hashes.sha256Hex(item.url).take(16) + ".tmp")
+        val digest = Hashes.sha256Digest()
+        var lastReason = "network"
+        for (attempt in 1..SMB_DOWNLOAD_ATTEMPTS) {
+            try {
+                if (temp.exists()) temp.delete()
+                digest.reset()
+                SmbClient.download(
+                    url = item.url,
+                    user = source.username,
+                    password = password,
+                    sink = temp,
+                    maxBytes = maxBytes,
+                    onProgress = onProgress,
+                    digest = digest,
+                )
+                val extension =
+                    OnlineSourceRules.mediaExtension(item.displayName, null, true)
+                        ?: OnlineSourceRules.mediaExtension(item.url, null, true)
+                        ?: "bin"
+                AppLog.d(
+                    TAG,
+                    "smb downloaded ${temp.length()} bytes: " + item.url.takeLast(48),
+                )
+                return@withContext Download.Success(
+                    file = temp,
+                    contentHash = Hashes.finishHex(digest),
+                    extension = extension,
+                    etag = "",
+                    lastModified = if (item.lastModifiedMs > 0L) {
+                        item.lastModifiedMs.toString()
+                    } else {
+                        ""
+                    },
+                )
+            } catch (e: SmbClient.SmbBrowseException) {
+                // 确定性失败（不存在 / 太大 / 不完整）：不重试。
+                temp.delete()
+                return@withContext Download.Failure(e.reason)
+            } catch (t: Throwable) {
+                lastReason = "network"
+                temp.delete()
+                if (attempt < SMB_DOWNLOAD_ATTEMPTS) {
+                    kotlinx.coroutines.delay(downloadBackoffMs(attempt))
+                } else {
+                    AppLog.w(TAG, "smb download failed: ${t.javaClass.simpleName}: ${t.message}")
+                }
+            }
+        }
+        Download.Failure(lastReason)
+    }
+
+    /** SMB 下载的重试次数（见 [downloadFromSmb]）。 */
+    private const val SMB_DOWNLOAD_ATTEMPTS = 2
+
     /** 共享的 OkHttp 实例（「测试连接」等探针复用，别开第二个连接池）。 */
     internal fun httpClient(): OkHttpClient = client
+
+    /** WebDAV 用的 HTTP/1.1 客户端（列表与浏览都走它，见 [webDavClient]）。 */
+    internal fun webDavHttpClient(): OkHttpClient = webDavClient
 
     /** URL of a TYPE_URL source with its validators, for tests/diagnostics. */
     fun webDavCollectionUrl(source: OnlineSource): String {
@@ -533,6 +920,23 @@ internal object OnlineFetcher {
         } catch (_: Exception) {
             href
         }
+
+    /** 与配置的 collection 同 scheme+host+port 才允许附上 Basic 口令
+     *  （见 requestBuilder）。 */
+    private fun sameOrigin(base: URI, url: String): Boolean = try {
+        val u = URI(url)
+        u.scheme.equals(base.scheme, true) &&
+            u.host.equals(base.host, true) &&
+            effectivePort(u) == effectivePort(base)
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun effectivePort(u: URI): Int = when {
+        u.port > 0 -> u.port
+        u.scheme.equals("https", true) -> 443
+        else -> 80
+    }
 
     private fun displayNameOf(href: String): String {
         val raw = href.substringBefore('?').trimEnd('/').substringAfterLast('/')

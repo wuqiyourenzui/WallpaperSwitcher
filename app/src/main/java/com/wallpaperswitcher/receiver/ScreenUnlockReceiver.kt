@@ -74,10 +74,11 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
                             // broadcast to, so switch the home wallpaper
                             // directly (the timer's static path does the same).
                             AppLog.d(TAG, "Engine not running, switching statically (unlock)")
-                            // Respect the per-group rhythm/mode (0 = screen-wide).
+                            // 与定时 tick / 下一张预览同源：顺序模式才按分组取片，
+                            // 随机/洗牌保持屏幕级池（否则解锁切出来的那张和预览对不上）。
                             val groupId = try {
                                 com.wallpaperswitcher.engine.GroupSchedulePlan
-                                    .nextHomeGroupId(context)
+                                    .autoTriggerHomeGroupId(context)
                             } catch (_: Exception) {
                                 0L
                             }
@@ -102,11 +103,11 @@ class ScreenUnlockReceiver : BroadcastReceiver() {
                         // engine instance directly returns whether a REAL engine
                         // accepted it, so a dead flag can no longer make the
                         // timer skip a switch that never happened.
-                        // Same group the timer would pick: an unlock switch must
-                        // follow the group's own mode too (0 = screen-wide).
+                        // 与定时 tick / 下一张预览同源（见 autoTriggerGroupId）：
+                        // 顺序模式 → 该走的分组；随机/洗牌 → 0 = 屏幕级池。
                         val groupId = try {
                             com.wallpaperswitcher.engine.GroupSchedulePlan
-                                .nextHomeGroupId(context)
+                                .autoTriggerHomeGroupId(context)
                         } catch (_: Exception) {
                             0L
                         }

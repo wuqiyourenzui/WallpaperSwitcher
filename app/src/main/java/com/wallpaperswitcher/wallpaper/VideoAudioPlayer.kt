@@ -3,7 +3,9 @@ package com.wallpaperswitcher.wallpaper
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaExtractor
@@ -70,7 +72,21 @@ internal class VideoAudioPlayer(
      * cost an audible click each time: the framework tears the old mix down and
      * ramps the new one up.
      */
-    private val audioSession = AudioSession(tag)
+    /** 选路用（蓝牙/有线/USB 输出、路由巡检）；取不到就是纯粹的"不选路"模式。 */
+    private val audioManager: AudioManager? =
+        try {
+            context.getSystemService(AudioManager::class.java)
+        } catch (_: Throwable) {
+            null
+        }
+
+    private val audioSession = AudioSession(tag, audioManager)
+
+    /** 壁纸音量（0..1），乘在系统音量上。见 [AudioSession.setVolumeScale]。 */
+    fun setVolumeScale(scale: Float) = audioSession.setVolumeScale(scale)
+
+    /** 独立音量轨开关（不跟随系统媒体音量）。见 [AudioSession.setIndependentOutput]。 */
+    fun setIndependentOutput(enabled: Boolean) = audioSession.setIndependentOutput(enabled)
     /** PCM a pause forced us to hold back, written as soon as we are visible. */
     @Volatile private var audioPending: ByteBuffer? = null
     /**
@@ -349,8 +365,9 @@ internal class VideoAudioPlayer(
                 // Rewind for the new pass instead of rebuilding anything. The
                 // video restarts its own codec right now; the audio already
                 // buffered in the AudioTrack covers that restart, so playback
-                // stays gapless and the two stay in lockstep (no drift, because
-                // the audio waits for the video at every pass).
+                // stays gapless, and any offset stays CONSTANT instead of growing:
+                // this pass does NOT wait for the video (only the first one does -
+                // see passAligned and the measurement above).
                 // The first pass starts where the video resumed (lock-release
                 // position); later passes rewind to 0 so the audio loops with the
                 // picture.
@@ -498,6 +515,15 @@ internal class VideoAudioPlayer(
                                             "Video audio pass $pass: first PCM after " +
                                                 "${android.os.SystemClock.elapsedRealtime() - passStartedAtMs}ms " +
                                                 "(seek+flush=${passSeekMs}ms)"
+                                        )
+                                        // 接耳机没声音就是在这里被抓住的：轨道落到哪个
+                                        // 设备、用的是哪条音量流，一行说清楚。
+                                        session.auditRouting()
+                                        AppLog.d(
+                                            tag,
+                                            "Video audio routing: ${session.routedDeviceName()} " +
+                                                if (session.outputUsesAlarm()) "(alarm stream)"
+                                                else "(media stream)"
                                         )
                                     }
                                     if (!wrote) {
@@ -863,7 +889,10 @@ internal class VideoAudioPlayer(
      * One AudioTrack, reused across playback passes (and across the pause/resume
      * pairs) so looping does not re-allocate a track every time.
      */
-    private class AudioSession(private val tag: String) {
+    private class AudioSession(
+        private val tag: String,
+        private val audioManager: AudioManager?,
+    ) {
         /**
          * Serialises every track transition.
          *
@@ -912,6 +941,98 @@ internal class VideoAudioPlayer(
         /** 音量斜坡的令牌：任何新的停/起都会让正在跑的斜坡作废。 */
         private var fadeGen = 0
 
+        /**
+         * 壁纸音量（0..1）：乘在系统音量上，100% = 不衰减。
+         *
+         * 应用层只能**压小**（`AudioTrack.setVolume` 上限 1.0）。想让壁纸声音不跟随
+         * 系统媒体音量（抖音调音量不影响它），必须换音量轨，见 [independentOutput]。
+         */
+        @Volatile
+        private var volumeScale = 1f
+
+        /**
+         * true = 走**闹钟音量轨**（USAGE_ALARM → STREAM_ALARM）：
+         * 媒体音量键、以及其它 App 改变媒体音量，都不再影响壁纸。
+         *
+         * 为什么是闹钟轨：
+         *  - 可访问性轨在本机被别名到 STREAM_MUSIC（`dumpsys audio` 可证），等于没换；
+         *  - 系统音量轨虽然独立，但抬高后会让触摸/锁屏提示音一起变响。
+         * 闹钟轨独立、本机 Max 与媒体同为 16 档，日常没有音效副作用。
+         *
+         * 独立模式下的响度上限由系统「闹钟音量」决定（不抬档、不改写用户的闹钟
+         * 设置）；应用内滑块是乘在这一档之上的再压。注意：音量键在系统里固定调
+         * 媒体音量，改壁纸响度要去系统声音设置里调闹钟音量。
+         */
+        @Volatile
+        private var independentOutput = false
+
+        /** 当前这条轨道实际用的是不是闹钟轨（回落媒体轨后为 false）。诊断/日志用。 */
+        @Volatile
+        private var trackUsesAlarm = false
+
+        /**
+         * 接上了外部输出（蓝牙/有线/USB），但系统把闹钟轨钉在扬声器上：本次播放
+         * 改用媒体轨（跟随耳机、由媒体音量控制），外部设备断开后自动回到闹钟轨。
+         */
+        @Volatile
+        private var fallbackToMedia = false
+
+        /** 轨道创建时刻：路由巡检要等它真的出声以后才有意义。 */
+        @Volatile
+        private var trackCreatedAtMs = 0L
+
+        /**
+         * 连续多少次 pass 看到"接着外部设备却仍落在内置输出"。
+         *
+         * 蓝牙切轨/来电/语音助手会让 routedDevice 有一两秒停在扬声器上，单次判定会把
+         * "还没切过去"误判成"系统把闹钟流钉死"，然后就永久降级成媒体轨。所以要求
+         * 连续 [ROUTING_MISS_LIMIT] 个 pass 都失败才认账。
+         */
+        private var routingMissPasses = 0
+
+        /** 回落媒体轨之后，下一次尝试回到闹钟轨的时刻（elapsedRealtime）。 */
+        @Volatile
+        private var fallbackRetryAtMs = 0L
+
+        /** 立即生效地改音量（0..1）：作废正在跑的音量斜坡，避免它把音量写回旧值。 */
+        fun setVolumeScale(scale: Float) {
+            val v = scale.coerceIn(0f, 1f)
+            synchronized(lock) {
+                volumeScale = v
+                ++fadeGen
+                try {
+                    track?.setVolume(v)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        /**
+         * 切换输出音量轨。
+         *
+         * 现役轨道仍绑在旧轨上，直接释放它；音频线程在下一个 PCM 块就调用
+         * [trackFor] 用新的 usage 重建，所以切换在毫秒级生效（不是"下一条视频"）。
+         */
+        fun setIndependentOutput(enabled: Boolean) {
+            var changed = false
+            synchronized(lock) {
+                if (independentOutput != enabled) {
+                    independentOutput = enabled
+                    // 关掉独立音量：回落标记也跟着复位，下次打开重新判定。
+                    if (!enabled) fallbackToMedia = false
+                    releaseLocked()
+                    changed = true
+                }
+            }
+            if (changed) {
+                AppLog.d(
+                    tag,
+                    "Video audio output: " +
+                        (if (enabled) "alarm stream (independent)" else "media")
+                )
+            }
+        }
+
         fun trackFor(
             wantedSampleRate: Int,
             wantedChannels: Int,
@@ -949,7 +1070,7 @@ internal class VideoAudioPlayer(
                 // play() 会接着上一段斜坡的 0 音量，听起来像没声音）。
                 ++fadeGen
                 try {
-                    t.setVolume(1f)
+                    t.setVolume(volumeScale)
                 } catch (_: Throwable) {
                 }
                 // A new media still drops the previous media's buffered samples
@@ -1010,18 +1131,21 @@ internal class VideoAudioPlayer(
          * 轨道没有 flush 时 playbackHeadPosition 是累计值，所以"未播量"= 累计写入帧
          * − 已播帧。写入量在这里自己记（[noteWrittenBytes]），flush / 重建轨道时归零。
          */
-        fun unplayedMs(): Int = synchronized(lock) {
-            val t = track ?: return@synchronized 0
-            if (sampleRate <= 0) return@synchronized 0
+        fun unplayedMs(): Int = synchronized(lock) { unplayedMsLocked() }
+
+        /** [unplayedMs] 的实现；调用方已持有 [lock]。 */
+        private fun unplayedMsLocked(): Int {
+            val t = track ?: return 0
+            if (sampleRate <= 0) return 0
             val bytesPerFrame = channels.coerceAtLeast(1) * VideoSound.bytesPerSampleFor(encoding)
-            if (bytesPerFrame <= 0) return@synchronized 0
+            if (bytesPerFrame <= 0) return 0
             val head = try {
                 t.playbackHeadPosition.toLong()
             } catch (_: Throwable) {
                 0L
             }
             val frames = (writtenBytes / bytesPerFrame - head).coerceAtLeast(0L)
-            (frames * 1_000L / sampleRate).toInt()
+            return (frames * 1_000L / sampleRate).toInt()
         }
 
         /** Count PCM handed to the track (see [unplayedMs]). */
@@ -1050,8 +1174,13 @@ internal class VideoAudioPlayer(
          */
         fun fadeOutAndPause(fadeMs: Long = FADE_MS) {
             val pair = synchronized(lock) {
-                if (!playing) return
                 val tr = track ?: return
+                if (!playing) {
+                    // 已经停着：不用斜坡，但必须把残留缓冲丢掉（同上）。
+                    try { tr.flush() } catch (_: Throwable) {}
+                    writtenBytes = 0L
+                    return
+                }
                 (++fadeGen) to tr
             }
             val gen = pair.first
@@ -1061,7 +1190,7 @@ internal class VideoAudioPlayer(
                 for (i in steps downTo 1) {
                     if (synchronized(lock) { fadeGen != gen }) return@Thread
                     try {
-                        t.setVolume(i.toFloat() / steps)
+                        t.setVolume(i.toFloat() / steps * volumeScale)
                     } catch (_: Throwable) {
                         return@Thread
                     }
@@ -1076,7 +1205,7 @@ internal class VideoAudioPlayer(
                     pause()
                     // 复位音量，下一次 play() 不会从 0 开始（见 resume 的淡入）。
                     try {
-                        t.setVolume(1f)
+                        t.setVolume(volumeScale)
                     } catch (_: Throwable) {
                     }
                 }
@@ -1084,9 +1213,29 @@ internal class VideoAudioPlayer(
         }
 
         fun pause() = synchronized(lock) {
-            if (!playing) return@synchronized
-            playing = false
-            try { track?.pause() } catch (_: Throwable) {}
+            val t = track ?: return@synchronized
+            if (playing) {
+                playing = false
+                try { t.pause() } catch (_: Throwable) {}
+            }
+            // **丢掉轨道里还没播掉的 PCM**（AudioTrack 缓冲 350ms）。
+            //
+            // 不 flush 的话：切走视频后 `pause()` 只让播放停下，缓冲里仍是**上一段**
+            // 视频的音频；等下一次 `play()`（切到下一段视频 / 从静音恢复）时，会先把
+            // 这段旧 PCM 播出来 —— 用户听到的就是"切走了声音还跟着响、而且慢半拍"，
+            // 甚至听到上一段的尾巴接在新视频上（声音不跟视频走）。
+            //
+            // flush 后写入量同步归零，unplayedMs() 的诊断口径才对得上。
+            // 诊断：算一遍"还没播掉"的量（writtenBytes 是累计写入，要减掉播放头）。
+            val unplayedMs = unplayedMsLocked()
+            try { t.flush() } catch (_: Throwable) {}
+            writtenBytes = 0L
+            if (unplayedMs >= 20) {
+                AppLog.d(
+                    tag,
+                    "Video audio buffer flushed on pause: ${unplayedMs}ms of unplayed PCM dropped",
+                )
+            }
         }
 
         fun resume() = synchronized(lock) {
@@ -1094,6 +1243,10 @@ internal class VideoAudioPlayer(
             val t = track ?: return@synchronized
             val gen = ++fadeGen
             try {
+                // 起播前清缓冲：第一声必须是**这一段**视频的（pause() 已经 flush，
+                // 这里防的是"轨道是上一段视频留下的"那种情况）。
+                t.flush()
+                writtenBytes = 0L
                 t.setVolume(0f)
                 t.play()
                 playing = true
@@ -1107,7 +1260,7 @@ internal class VideoAudioPlayer(
                 for (i in 1..steps) {
                     if (synchronized(lock) { fadeGen != gen }) return@Thread
                     try {
-                        t.setVolume(i.toFloat() / steps)
+                        t.setVolume(i.toFloat() / steps * volumeScale)
                     } catch (_: Throwable) {
                         return@Thread
                     }
@@ -1137,6 +1290,189 @@ internal class VideoAudioPlayer(
             channels = 0
         }
 
+        /**
+         * 当前可用的外部输出设备（蓝牙耳机/音箱、USB、有线），没有就返回 null。
+         *
+         * 顺序是按"用户戴着的概率"排的：BLE 耳机 → BLE 音箱 → A2DP → USB → 有线。
+         * SCO 不选：那是通话通道，离开通话会被系统收回。
+         */
+        private fun externalOutput(): AudioDeviceInfo? {
+            val am = audioManager ?: return null
+            val outs = try {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            } catch (_: Throwable) {
+                return null
+            }
+            fun pick(type: Int) = outs.firstOrNull { it.type == type }
+            return pick(AudioDeviceInfo.TYPE_BLE_HEADSET)
+                ?: pick(AudioDeviceInfo.TYPE_BLE_SPEAKER)
+                ?: pick(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP)
+                ?: pick(AudioDeviceInfo.TYPE_USB_HEADSET)
+                ?: pick(AudioDeviceInfo.TYPE_USB_DEVICE)
+                ?: pick(AudioDeviceInfo.TYPE_WIRED_HEADSET)
+                ?: pick(AudioDeviceInfo.TYPE_WIRED_HEADPHONES)
+                ?: pick(AudioDeviceInfo.TYPE_HEARING_AID)
+        }
+
+        /** 设备类型 → 日志里看得懂的名字。 */
+        private fun deviceName(type: Int): String = when (type) {
+            AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "speaker"
+            AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "earpiece"
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "bt_a2dp"
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "bt_sco"
+            AudioDeviceInfo.TYPE_BLE_HEADSET -> "ble_headset"
+            AudioDeviceInfo.TYPE_BLE_SPEAKER -> "ble_speaker"
+            AudioDeviceInfo.TYPE_USB_HEADSET -> "usb_headset"
+            AudioDeviceInfo.TYPE_USB_DEVICE -> "usb_device"
+            AudioDeviceInfo.TYPE_WIRED_HEADSET -> "wired_headset"
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "wired_headphones"
+            AudioDeviceInfo.TYPE_HEARING_AID -> "hearing_aid"
+            else -> "type_$type"
+        }
+
+        /** 轨道实际落到的输出设备（还没定下来时返回 none/unknown）。 */
+        fun routedDeviceName(): String {
+            val t = synchronized(lock) { track } ?: return "none"
+            val d = try {
+                t.routedDevice
+            } catch (_: Throwable) {
+                null
+            } ?: return "unknown"
+            return deviceName(d.type)
+        }
+
+        /** 当前轨道是不是闹钟轨（回落媒体轨后为 false）。 */
+        fun outputUsesAlarm(): Boolean = trackUsesAlarm
+
+        /**
+         * 路由巡检：每个 playback pass 做一次（音频线程）。
+         *
+         * 独立音量用的是闹钟音量轨，而**部分 ROM 会把闹钟流固定在扬声器**：本机
+         * MIUI 接上 A2DP 后 `VOLUME GROUP alarm` 的 Devices 仍然只有 speaker，耳机
+         * 里一点声音都没有（用户实测报告）。所以这里做两件事：
+         *
+         * 1. 建轨时已经用 [AudioTrack.setPreferredDevice] 把轨道钉到耳机；
+         * 2. 真的运行起来后看 [AudioTrack.routedDevice] —— 如果还是扬声器/听筒，
+         *    就回落媒体轨（媒体轨本来就跟着耳机走），并记日志。
+         *
+         * 外部设备断开后自动退回闹钟轨，行为与"没戴耳机"完全一致。
+         */
+        fun auditRouting() {
+            if (!independentOutput) return
+            // 刚建好的轨道路由还没稳定，等一会儿再看（避免把"还没切过去"误判成失败）。
+            if (android.os.SystemClock.elapsedRealtime() - trackCreatedAtMs <
+                ROUTING_GRACE_MS
+            ) {
+                return
+            }
+            val external = externalOutput()
+            if (external == null) {
+                // 外部输出拔掉了：回落标记复位（与旧行为一致）。
+                var released = false
+                synchronized(lock) {
+                    if (fallbackToMedia) {
+                        fallbackToMedia = false
+                        routingMissPasses = 0
+                        releaseLocked()
+                        released = true
+                    }
+                }
+                if (released) {
+                    AppLog.d(tag, "External output gone: back to the alarm stream")
+                }
+                return
+            }
+            if (fallbackToMedia) {
+                // 回落态不是终点：每隔 [ROUTING_RETRY_MS] 再试一次闹钟轨，回不去就
+                // 继续走媒体轨。否则一次误判会让"独立音量"整个会话都失效。
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - fallbackRetryAtMs < ROUTING_RETRY_MS) return
+                synchronized(lock) {
+                    fallbackToMedia = false
+                    routingMissPasses = 0
+                    fallbackRetryAtMs = now
+                    releaseLocked()
+                }
+                AppLog.d(
+                    tag,
+                    "Retrying the alarm stream on ${deviceName(external.type)}"
+                )
+                return
+            }
+            // 取轨道、读路由、判定、释放全部在同一把锁里：中途换轨（切视频）时
+            // 不会把"刚建好的新轨道"当成旧轨道释放掉。
+            var fellBack = false
+            var offType = 0
+            synchronized(lock) {
+                val t = track ?: return
+                val type = try {
+                    t.routedDevice?.type
+                } catch (_: Throwable) {
+                    null
+                } ?: return
+                val onBuiltin = type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
+                    type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                if (!onBuiltin) {
+                    routingMissPasses = 0
+                    return
+                }
+                if (++routingMissPasses < ROUTING_MISS_LIMIT) return
+                routingMissPasses = 0
+                fallbackToMedia = true
+                fallbackRetryAtMs = android.os.SystemClock.elapsedRealtime()
+                offType = type
+                releaseLocked()
+                fellBack = true
+            }
+            if (fellBack) {
+                AppLog.w(
+                    tag,
+                    "Alarm track stayed on ${deviceName(offType)} while " +
+                        "${deviceName(external.type)} is connected: switching to the media stream"
+                )
+            }
+        }
+
+        /**
+         * 按指定 usage 建一条流式 AudioTrack；失败返回 null（由调用方决定是否回落）。
+         *
+         * [independent] = true 时用**闹钟音量轨**（响度由系统闹钟音量控制）；个别 ROM
+         * 会拒绝这条轨，那就回落媒体音量轨 —— 最坏情况等于关闭本开关，不会变成没声音。
+         */
+        private fun buildTrack(
+            format: AudioFormat,
+            bufferBytes: Int,
+            independent: Boolean
+        ): AudioTrack? = try {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(
+                    if (independent) AudioAttributes.USAGE_ALARM
+                    else AudioAttributes.USAGE_MEDIA
+                )
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val t = AudioTrack.Builder()
+                .setAudioAttributes(attrs)
+                .setAudioFormat(format)
+                .setBufferSizeInBytes(bufferBytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+            if (t.state != AudioTrack.STATE_INITIALIZED) {
+                try { t.release() } catch (_: Throwable) {}
+                null
+            } else {
+                t
+            }
+        } catch (t: Throwable) {
+            AppLog.w(
+                tag,
+                "AudioTrack build failed (" +
+                    (if (independent) "alarm" else "media") +
+                    "): ${t.message}"
+            )
+            null
+        }
+
         private fun create(
             wantedSampleRate: Int,
             wantedChannels: Int,
@@ -1157,28 +1493,44 @@ internal class VideoAudioPlayer(
                 bufferMillis = (bufferBytes.toLong() * 1_000L /
                     (wantedSampleRate.toLong() * wantedChannels.coerceAtLeast(1) *
                         bytesPerSample).coerceAtLeast(1L)).toInt()
-                val attrs = AudioAttributes.Builder()
-                    // USAGE_MEDIA + CONTENT_TYPE_MOVIE: the system media volume
-                    // (and mute) applies, exactly like any other video sound.
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                    .build()
                 val format = AudioFormat.Builder()
                     .setEncoding(wantedEncoding)
                     .setSampleRate(wantedSampleRate)
                     .setChannelMask(mask)
                     .build()
-                val created = AudioTrack.Builder()
-                    .setAudioAttributes(attrs)
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(bufferBytes)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
-                if (created.state != AudioTrack.STATE_INITIALIZED) {
-                    try { created.release() } catch (_: Throwable) {}
+                // 独立音量：走闹钟音量轨（媒体音量键/其它 App 的媒体音量变化都不再
+                // 影响壁纸，响度由系统闹钟音量决定）。被拒就回落媒体音量轨。
+                val independent = independentOutput
+                // 有外部输出就先把它设成首选设备：闹钟轨在本机被钉在扬声器上，
+                // 不指定的话耳机里不会有声音（见 auditRouting）。
+                val external = if (independent) externalOutput() else null
+                val wantAlarm = independent && !fallbackToMedia
+                var created = buildTrack(format, bufferBytes, wantAlarm)
+                if (created == null && wantAlarm) {
+                    AppLog.w(
+                        tag,
+                        "Alarm-stream audio usage rejected; falling back to media volume"
+                    )
+                    created = buildTrack(format, bufferBytes, false)
+                }
+                if (created == null) {
                     AppLog.e(tag, "AudioTrack was not initialized (video sound off)")
                     return null
                 }
+                if (wantAlarm && external != null) {
+                    val pinned = try {
+                        created.setPreferredDevice(external)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    AppLog.d(
+                        tag,
+                        "Video audio: pin alarm track to ${deviceName(external.type)}" +
+                            " (ok=$pinned)"
+                    )
+                }
+                trackUsesAlarm = wantAlarm
+                trackCreatedAtMs = android.os.SystemClock.elapsedRealtime()
                 // Report the buffer the framework really allocated, not just the
                 // one requested: that is what tells crackling apart from silence.
                 try {
@@ -1188,7 +1540,7 @@ internal class VideoAudioPlayer(
                     }
                 } catch (_: Throwable) {
                 }
-                created.setVolume(1f)
+                created.setVolume(volumeScale)
                 created
             } catch (t: Throwable) {
                 AppLog.e(tag, "AudioTrack create failed: ${t.message}")
@@ -1200,6 +1552,15 @@ internal class VideoAudioPlayer(
             /** 音量斜坡长度与步长：24ms / 4ms = 6 步，足以吃掉波形切断的咔哒。 */
             const val FADE_MS = 24L
             const val FADE_STEP_MS = 4L
+
+            /** 建轨后等多久再巡检路由（蓝牙切轨有 1–3 秒过渡期）。 */
+            const val ROUTING_GRACE_MS = 1_500L
+
+            /** 连续多少个 pass 落在内置输出才判定"系统钉死闹钟流"。 */
+            const val ROUTING_MISS_LIMIT = 3
+
+            /** 回落媒体轨后，多久试一次回到闹钟轨。 */
+            const val ROUTING_RETRY_MS = 30_000L
         }
     }
 }

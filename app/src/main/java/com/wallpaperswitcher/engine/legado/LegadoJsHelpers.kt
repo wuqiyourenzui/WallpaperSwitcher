@@ -76,6 +76,14 @@ class LegadoJsHelpers(
     /** `java.ajax(url)` - plain GET returning the body text. */
     fun ajax(url: String): String {
         val host = hostOf(url)
+        // 每次求值的请求数硬上限（防"拼不同 URL 的死循环"，见 AjaxCircuit）。
+        if (AjaxCircuit.requestBudgetExhausted()) {
+            AppLog.w(
+                TAG,
+                "java.ajax budget exhausted (${AjaxCircuit.MAX_REQUESTS_PER_EVALUATION} requests), returning empty"
+            )
+            return ""
+        }
         if (AjaxCircuit.isOpen(host)) return ""
         // 同一个地址问过太多次就放弃：规则可能在 JS 里对取不到的地址死循环重试
         // （实测「秀人集」的 ruleNextPage → hot_1.html 每 0.5 秒一次、把首屏

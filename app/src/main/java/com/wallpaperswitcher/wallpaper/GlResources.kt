@@ -19,6 +19,11 @@ internal class GlResources(private val tag: String) {
     // GL resources (created once, survive surface recreation)
     var imageProgram = 0
     var videoProgram = 0
+    /**
+     * 重模糊（背景虚化）用的高斯 program；**允许为 0**（驱动不支持时整套功能
+     * 退回单 pass 模糊，画面不受影响）。
+     */
+    var blurProgram = 0
     // Cached shader locations: queried once per program creation instead of
     // 6 times per rendered frame (at 30fps that is ~180 driver queries/sec).
     var imageTexMatLoc = -1
@@ -41,7 +46,37 @@ internal class GlResources(private val tag: String) {
     var videoEnhanceLoc = -1
     var videoSrcTexelLoc = -1
     var imageDenoiseLoc = -1
+    // 图片柔化（模糊 + 压暗）：只有 imageProgram 消费，视频路径没有这两个 uniform。
+    var imageBlurLoc = -1
+    var imageBlurStepLoc = -1
+    // 重模糊 program 的位置（见 BlurPass）。
+    var blurTexMatLoc = -1
+    var blurPosLoc = -1
+    var blurTexCoordLoc = -1
+    var blurTexLoc = -1
+    var blurStepLoc = -1
     var videoDenoiseLoc = -1
+    var videoHaloGuardLoc = -1
+
+    /** 色带抑制（deband）的抖动幅度：0 = 关。 */
+    var imageDebandLoc = -1
+    var videoDebandLoc = -1
+
+    /** 亮度域增强：色度向平滑值回收的比例（0 = 关闭，只锐化亮度）。 */
+    var imageChromaKeepLoc = -1
+    var videoChromaKeepLoc = -1
+
+    /** 方向自适应放大 / 亮度掩蔽局部对比（0 = 关）。 */
+    var imageEdgeDirectedLoc = -1
+    var videoEdgeDirectedLoc = -1
+    var imageLocalContrastLoc = -1
+    var videoLocalContrastLoc = -1
+
+    /** 视频去块效应强度（0 = 关）。 */
+    var videoDeblockLoc = -1
+
+    /** 视频 HDR→SDR tonemap：0 = 不用，1 = PQ，2 = HLG。 */
+    var videoTonemapLoc = -1
     var imageEnhanceModeLoc = -1
     var imageEasuScaleLoc = -1
     var videoEnhanceModeLoc = -1
@@ -86,6 +121,12 @@ internal class GlResources(private val tag: String) {
         imageEnhanceLoc = GLES20.glGetUniformLocation(imageProgram, "uEnhance")
         imageSrcTexelLoc = GLES20.glGetUniformLocation(imageProgram, "uSrcTexel")
         imageDenoiseLoc = GLES20.glGetUniformLocation(imageProgram, "uDenoise")
+        imageBlurLoc = GLES20.glGetUniformLocation(imageProgram, "uBlur")
+        imageBlurStepLoc = GLES20.glGetUniformLocation(imageProgram, "uBlurStep")
+        imageDebandLoc = GLES20.glGetUniformLocation(imageProgram, "uDeband")
+        imageChromaKeepLoc = GLES20.glGetUniformLocation(imageProgram, "uChromaKeep")
+        imageEdgeDirectedLoc = GLES20.glGetUniformLocation(imageProgram, "uEdgeDirected")
+        imageLocalContrastLoc = GLES20.glGetUniformLocation(imageProgram, "uLocalContrast")
         imageEnhanceModeLoc = GLES20.glGetUniformLocation(imageProgram, "uEnhanceMode")
         imageEasuScaleLoc = GLES20.glGetUniformLocation(imageProgram, "uEasuScale")
         videoTexMatLoc = GLES20.glGetUniformLocation(videoProgram, "uTexMatrix")
@@ -97,6 +138,13 @@ internal class GlResources(private val tag: String) {
         videoEnhanceLoc = GLES20.glGetUniformLocation(videoProgram, "uEnhance")
         videoSrcTexelLoc = GLES20.glGetUniformLocation(videoProgram, "uSrcTexel")
         videoDenoiseLoc = GLES20.glGetUniformLocation(videoProgram, "uDenoise")
+        videoHaloGuardLoc = GLES20.glGetUniformLocation(videoProgram, "uHaloGuard")
+        videoDebandLoc = GLES20.glGetUniformLocation(videoProgram, "uDeband")
+        videoChromaKeepLoc = GLES20.glGetUniformLocation(videoProgram, "uChromaKeep")
+        videoEdgeDirectedLoc = GLES20.glGetUniformLocation(videoProgram, "uEdgeDirected")
+        videoLocalContrastLoc = GLES20.glGetUniformLocation(videoProgram, "uLocalContrast")
+        videoDeblockLoc = GLES20.glGetUniformLocation(videoProgram, "uDeblock")
+        videoTonemapLoc = GLES20.glGetUniformLocation(videoProgram, "uTonemapMode")
         videoEnhanceModeLoc = GLES20.glGetUniformLocation(videoProgram, "uEnhanceMode")
         videoEasuScaleLoc = GLES20.glGetUniformLocation(videoProgram, "uEasuScale")
         vertexBuffer = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer()
@@ -104,6 +152,16 @@ internal class GlResources(private val tag: String) {
             put(floatArrayOf(-1f,-1f,0f,1f, 1f,-1f,1f,1f, -1f,1f,0f,0f, 1f,1f,1f,0f))
             position(0)
         }
+        // 重模糊 program：编译失败不致命（blurProgram = 0，调用方退回单 pass）。
+        blurProgram = createProgram(GlShaders.VERTEX_SHADER, GlShaders.BLUR_FRAGMENT_SHADER)
+        if (blurProgram != 0) {
+            blurTexMatLoc = GLES20.glGetUniformLocation(blurProgram, "uTexMatrix")
+            blurPosLoc = GLES20.glGetAttribLocation(blurProgram, "aPosition")
+            blurTexCoordLoc = GLES20.glGetAttribLocation(blurProgram, "aTexCoord")
+            blurTexLoc = GLES20.glGetUniformLocation(blurProgram, "uTexture")
+            blurStepLoc = GLES20.glGetUniformLocation(blurProgram, "uStep")
+        }
+
         val textures = IntArray(1)
         GLES20.glGenTextures(1, textures, 0)
         imageTexId = textures[0]

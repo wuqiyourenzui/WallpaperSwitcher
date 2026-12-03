@@ -30,6 +30,7 @@ import android.view.Choreographer
 import com.wallpaperswitcher.data.ScaleMode
 import com.wallpaperswitcher.data.SettingsKeys
 
+import com.wallpaperswitcher.engine.EnhanceTuning
 import com.wallpaperswitcher.engine.WallpaperGeometry
 import com.wallpaperswitcher.engine.TransitionCurve
 import com.wallpaperswitcher.engine.VideoSound
@@ -130,23 +131,6 @@ class WallpaperRenderer(
         /** Codec-specific-data keys re-submitted after a codec flush. */
         private val CODEC_CONFIG_KEYS = arrayOf("csd-0", "csd-1", "csd-2")
 
-        // Column-major GL matrices for the FILL/STRETCH auto-rotation, matching
-        // the static-image direction for each user-selectable direction.
-        // clockwise:     x' = y,      y' = 1 - x
-        // counter-cw:    x' = 1 - y,  y' = x
-        private val EXTRA_ROTATE_90_CW_MATRIX = floatArrayOf(
-            0f, -1f, 0f, 0f,
-            1f, 0f, 0f, 0f,
-            0f, 0f, 1f, 0f,
-            0f, 1f, 0f, 1f
-        )
-        private val EXTRA_ROTATE_90_CCW_MATRIX = floatArrayOf(
-            0f, 1f, 0f, 0f,
-            -1f, 0f, 0f, 0f,
-            0f, 0f, 1f, 0f,
-            1f, 0f, 0f, 1f
-        )
-
     }
 
     // EGL — all access on render thread only (see [EglSurfaceHolder]).
@@ -234,7 +218,7 @@ class WallpaperRenderer(
     // curve, >1 = stronger. Written from the engine thread on each switch,
     // read on the render thread. Default matches the "auto" clarity mode so
     // the very first frame is already rendered with the improved sharpening.
-    @Volatile var sharpnessScale: Float = 1.25f
+    @Volatile var sharpnessScale: Float = 1.5f
     // Screen-off low-power mode: while true the decode loop throttles to
     // ~10fps instead of the source rate. Playback is never stopped/restarted;
     // the position simply advances slowly while the screen is off and resumes
@@ -331,6 +315,15 @@ class WallpaperRenderer(
     /** GPU quarter turn applied to the image currently uploaded (see computeQuad). */
     private var lastImageRotateCw: Boolean? = null
     private var lastRenderWasImage = false
+    /**
+     * 图片壁纸柔化：模糊半径（**屏幕像素**，0 = 关）与压暗量（0..1）。
+     *
+     * 只作用于静态图 / GIF 帧（imageProgram）；视频路径不消费这两个值 ——
+     * 用户确认先做图片这一档。写线程是引擎（切图前 / 设置变更），读线程是渲染线程。
+     */
+    @Volatile internal var imageBlurRadiusPx = 0f
+    /** 重模糊的 FBO（两遍分离高斯）。仅渲染线程；上下文重建时整体丢弃。 */
+    private val blurPass = BlurPass("WallpaperRenderer")
     // --- 静态图微动效 (Ken Burns) ---
     /** Render-thread state; written through [setKenBurnsEnabled]. */
     private var kenBurnsEnabled = false
@@ -361,8 +354,22 @@ class WallpaperRenderer(
     // not invalidate the whole window surface.
 
     // Screen dimensions — only on render thread
-    internal var screenW = 0f
-    internal var screenH = 0f
+    @Volatile internal var screenW = 0f
+    @Volatile internal var screenH = 0f
+    /** 平台纹理矩阵只记一行（每个视频一次），见 renderVideoFrame。 */
+    private var texMatrixLogged = false
+
+    /**
+     * 上一帧的"方向指纹"（补转开关/方向/源尺寸/矩阵轴），只在变化时打一行。
+     *
+     * 为什么需要：用户报「图片→定时切到视频→回桌面，视频倒 180°，过一会儿自己好」。
+     * 已有的 `Video rotate state` 只在**计算时**打印，而问题发生在**绘制时**，
+     * 中间隔着 session 重建 —— 出问题那一刻用的是哪一组矩阵/quad，日志里看不到。
+     * 这一行把"那一帧真正用的参数"记下来，下次复现就能直接定位是矩阵错还是 quad 错。
+     */
+    private var lastOrientLogKey: String? = null
+    /** 上一次记过的"补转状态"，见 refreshVideoQuad。 */
+    private var lastLoggedRotateState = ""
 
     // Video state — ALL accessed only on render thread (after initial setup)
     internal var videoTexId = 0
@@ -376,6 +383,11 @@ class WallpaperRenderer(
     internal var videoDisplayW = 0f
     internal var videoDisplayH = 0f
     /** Actual decoded texture size (post decode-cap) for bicubic texel steps. */
+    /** 上一次记进日志的视频增强档位（避免每帧刷屏）。 */
+    private var lastLoggedVideoTuning: EnhanceTuning.Params? = null
+    /** 图片档位的对应日志（同视频：只在变化时记一行，排查"没效果"先看这里）。 */
+    private var lastLoggedImageTuning: EnhanceTuning.Params? = null
+
     internal var videoSrcW = 0f
     internal var videoSrcH = 0f
     internal var videoScaleMode: ScaleMode = ScaleMode.FIT
@@ -406,6 +418,33 @@ class WallpaperRenderer(
     // STRETCH, or FIT with a matching aspect). Only read/written on the render
     // thread; when false the letterbox needs the black backing quad.
     private var videoQuadFullscreen = false
+    /**
+     * 当前视频的 quad 是否已经按**这条视频**设好。
+     *
+     * 切换视频时 `cleanupVideoResourcesOnRenderThread()` 会把几何状态清零，
+     * 而新视频的 quad 要等解码线程 post 回来才设置。这段空窗里渲染线程如果
+     * 还在画（新纹理已经有了、quad 还是旧的/退化值），`videoQuadFullscreen`
+     * 为 false 就会走"glClear + 画黑背景 + 画视频 quad"那条路 —— 整屏黑。
+     * 用户报的"切视频时黑一下"就是这个。
+     *
+     * 未就绪时干脆不画：交换链保留上一帧，空窗里看到的是上一张画面，
+     * 新首帧一到就被覆盖。仅渲染线程访问。
+     */
+    private var videoQuadReady = false
+    /**
+     * "矩阵还没就绪"的帧已经被连续跳过了几张（见 [shouldSkipUnstableVideoFrame]）。
+     *
+     * SurfaceTexture 在 **session 重建后 / 锁屏释放再恢复后**的最初几帧可能还给"单位矩阵"
+     * （没有 v 轴翻转）。原来的 `framesToSkip.set(2)` 靠"丢两帧"绕过，
+     * 真机上出现过丢掉两帧后仍接到不稳定矩阵、画面上下颠倒 180° 的情况
+     * （用户报告：桌面视频 → 进应用 → 锁屏 → 解锁回桌面 → 视频翻转 180°）。
+     * 现在按矩阵本身判断：单位矩阵的帧直接不上屏，最多等
+     * [MAX_UNSTABLE_FRAME_SKIPS] 帧兜底（真的没有翻转的实现也不至于一直不画）。
+     */
+    private var unstableFrameSkips = 0
+
+    /** 矩阵不稳定的帧最多跳过这么多帧（60fps≈100ms，24fps≈250ms）后强制上屏。 */
+    private val MAX_UNSTABLE_FRAME_SKIPS = 6
     internal var extractor: MediaExtractor? = null
     internal var decoder: MediaCodec? = null
     private var videoDecodeThread: Thread? = null
@@ -497,6 +536,14 @@ class WallpaperRenderer(
     // thread that outruns the render thread (rapid switching, heavy load) can
     // never grow the handler queue without bound.
     internal val renderPostQueued = AtomicBoolean(false)
+    /**
+     * 新视频 session 的前几帧只消费不上屏（见 VideoDecodeLoop 的渲染 post）。
+     *
+     * SurfaceTexture 刚 attach / 纹理刚重建时，头一两帧的 buffer 与变换矩阵还没
+     * 稳定，画出来是上下颠倒的；用户看到的就是"图片→定时切到视频，回桌面时视频
+     * 倒 180°，过一会儿自己好"。
+     */
+    internal val framesToSkip = java.util.concurrent.atomic.AtomicInteger(0)
     // Same coalescing for GIF frames: the GIF loop runs at ~20fps, but if the
     // render thread is momentarily busy (e.g. mid-switch) the queued posts
     // must not pile up. GIF frames are disposable - the newest one wins, so
@@ -633,11 +680,23 @@ class WallpaperRenderer(
     // Rolling render-rate statistics (diagnostics only, ~1 log line/minute).
     private var renderFpsWindowStart = 0L
     private var renderFpsCount = 0
+    /** 解码线程本 pass 开始时的 schedstat（只由解码线程读写）。 */
+    @Volatile internal var passSchedStatStart: Pair<Long, Long>? = null
 
     // ======== Lifecycle ========
 
     fun initialize(initW: Float, initH: Float) {
-        val thread = HandlerThread("WallpaperRenderer")
+        val thread = object : HandlerThread("WallpaperRenderer") {
+            override fun onLooperPrepared() {
+                // 这个 looper 每帧都要在 vsync 前把 buffer 交出去。默认
+                // niceness 0 在系统繁忙（开机、后台扫描）时会被调度推迟，
+                // 表现出来就是"刚重启后视频卡"。DISPLAY 档是 hwui /
+                // SurfaceFlinger 给渲染线程用的同一档优先级。
+                android.os.Process.setThreadPriority(
+                    android.os.Process.THREAD_PRIORITY_DISPLAY
+                )
+            }
+        }
         thread.start()
         renderThread = thread
         renderHandler = Handler(thread.looper)
@@ -783,6 +842,19 @@ class WallpaperRenderer(
         videoExtraRotate = autoRotateMismatch &&
             screenW > 0f && screenH > 0f && displayW > 0f && displayH > 0f &&
             displayW != displayH && mediaLandscape != screenLandscape
+        // 只在状态变化时记一行：补转开关/方向/尺寸任何一项变化都可能让画面
+        // 转 90°（方向反了就是 180°），排查"解锁后视频倒过来"就靠这几行。
+        val rotateState = "${videoExtraRotate}|$autoRotateClockwise|" +
+            "${displayW.toInt()}x${displayH.toInt()}|${screenW.toInt()}x${screenH.toInt()}"
+        if (rotateState != lastLoggedRotateState) {
+            lastLoggedRotateState = rotateState
+            AppLog.d(
+                TAG,
+                "Video rotate state: extra=$videoExtraRotate cw=$autoRotateClockwise " +
+                    "mismatch=${autoRotateMismatch} media=${displayW.toInt()}x${displayH.toInt()} " +
+                    "screen=${screenW.toInt()}x${screenH.toInt()} mode=$scaleMode"
+            )
+        }
         val effW = if (videoExtraRotate) displayH else displayW
         val effH = if (videoExtraRotate) displayW else displayH
         val quad = WallpaperGeometry.applyTransition(
@@ -795,6 +867,43 @@ class WallpaperRenderer(
         videoQuadFullscreen = WallpaperGeometry.quadCoversScreen(quad)
         videoQuadHalfW = quad[4]
         videoQuadHalfH = kotlin.math.abs(quad[5])
+        videoQuadReady = true
+    }
+
+    /**
+     * 这一帧要不要丢掉（不上屏）。
+     *
+     * SurfaceTexture 的变换矩阵在 **session 刚建立 / 刚 resume** 时可能是
+     * 单位矩阵（没有 v 轴翻转），按它画出来正好上下颠倒 180°，而且要等到
+     * 下一次 session 重建才会"自己好"（用户报告 + 真机日志）。
+     *
+     * 判据只看矩阵本身：单位矩阵 = 没有翻转也没有旋转，对这条渲染管线
+     * （GL 的 y 轴朝上、Surface 的 y 轴朝下）就是错的。跳过它，保留上一帧。
+     * 兜底：连续跳过 [MAX_UNSTABLE_FRAME_SKIPS] 帧仍然如此，就照原样画 ——
+     * 宁可画面方向可疑，也不能永久黑屏。
+     */
+    internal fun shouldSkipUnstableVideoFrame(texMatrix: FloatArray): Boolean {
+        if (powerSaveMode) return false
+        if (texMatrix.size < 16) return false
+        val unitLike = kotlin.math.abs(texMatrix[0] - 1f) < 0.01f &&
+            kotlin.math.abs(texMatrix[5] - 1f) < 0.01f &&
+            kotlin.math.abs(texMatrix[1]) < 0.01f &&
+            kotlin.math.abs(texMatrix[4]) < 0.01f &&
+            kotlin.math.abs(texMatrix[12]) < 0.01f &&
+            kotlin.math.abs(texMatrix[13]) < 0.01f
+        if (!unitLike) {
+            unstableFrameSkips = 0
+            return false
+        }
+        if (unstableFrameSkips >= MAX_UNSTABLE_FRAME_SKIPS) {
+            unstableFrameSkips = 0
+            return false
+        }
+        unstableFrameSkips++
+        if (unstableFrameSkips == 1) {
+            AppLog.d(TAG, "video frame held: transform matrix not ready (unit matrix)")
+        }
+        return true
     }
 
     /**
@@ -819,6 +928,70 @@ class WallpaperRenderer(
                 renderImageFromTexture()
             }
         }
+    }
+
+    /**
+     * 设置图片柔化（模糊半径 + 压暗）并**立刻重绘**当前静态图。
+     *
+     * 和 [applyClarity] 一样走 render-thread post：设置页拖滑块时用户要马上看到
+     * 效果，而不是等下一次切图。视频在播时只更新字段（下一张图片生效）。
+     */
+    fun applyBlur(radiusPx: Float) {
+        // 上限跟着 BlurTuning 走：写死 40 的那次把 60px 的新上限夹掉了，
+        // 日志里一直是 blur=40.0px（用户看到"加强没效果"）。
+        imageBlurRadiusPx = radiusPx.coerceIn(
+            0f,
+            com.wallpaperswitcher.engine.BlurTuning.MAX_RADIUS_PX,
+        )
+        postToRenderThread {
+            if (!surfaceReady || !egl.hasSurface) return@postToRenderThread
+            // 只有屏幕上是静态图时才需要立刻重绘；视频会走下一帧。
+            if (lastRenderWasImage && canRepaintFromTexture()) renderImageFromTexture()
+        }
+    }
+
+    /**
+     * 把柔化参数推给 imageProgram（渲染线程）。
+     *
+     * `uBlurStep` = 「1 屏幕像素的 UV 步长」× 半径（屏幕像素）。uBlur = 0 时
+     * shader 直接返回原像素、不做任何额外采样 —— 关掉就是零成本。
+     */
+    private fun applyImageBlurUniforms(heavyBlurTex: Int) {
+        val radius = imageBlurRadiusPx
+        // 重模糊已经在 FBO 里跑过：shader 里不要再做 9-tap（uBlur = 0），
+        // 否则等于糊两次；单 pass 路径最多用 LIGHT_RADIUS_PX。
+        val single = if (heavyBlurTex != 0) {
+            0f
+        } else {
+            radius.coerceAtMost(com.wallpaperswitcher.engine.BlurTuning.LIGHT_RADIUS_PX)
+        }
+        val active = single > 0.01f
+        GLES20.glUniform1f(gl.imageBlurLoc, if (active) 1f else 0f)
+        // 9-tap 覆盖 ±4 步：步长 = 半径/4。把步长直接当半径用会让采样点相隔
+        // 一整个半径，中间像素被跳过 —— 画面呈现"错位副本叠加"的重影。
+        val singleStep = single / 4f
+        GLES20.glUniform2f(
+            gl.imageBlurStepLoc,
+            imageTexelX * singleStep,
+            imageTexelY * singleStep,
+        )
+    }
+
+    /**
+     * 重模糊：半径超过单 pass 上限时，先把图片纹理做两遍分离高斯。
+     *
+     * @return 模糊后的纹理 id；0 表示"没做/没做成"，调用方继续用原纹理
+     *         （单 pass 模糊兜底，最多糊到 LIGHT_RADIUS_PX）。
+     *
+     * 必须在 `glUseProgram(imageProgram)` **之前**调用：它会切 program、
+     * 绑 FBO、改 viewport 与顶点属性指针，结束后恢复成窗口 framebuffer
+     * 与屏幕视口，后续的正常绘制流程完全不用知道这回事。
+     */
+    private fun maybeRenderHeavyBlur(): Int {
+        val radius = imageBlurRadiusPx
+        if (!com.wallpaperswitcher.engine.BlurTuning.needsTwoPass(radius)) return 0
+        if (gl.imageTexId == 0) return 0
+        return blurPass.render(gl, gl.imageTexId, radius, screenW.toInt(), screenH.toInt())
     }
 
     /**
@@ -903,6 +1076,7 @@ class WallpaperRenderer(
             return
         }
         adaptGen = gen
+        texMatrixLogged = false
         videoSourceFps = sourceFps
         // 呈现节流跟着源帧率走：60fps 源拿 14ms 而不是 16ms（见 swapGapFor）。
         minVideoSwapGapMs = swapGapFor(sourceFps)
@@ -927,6 +1101,21 @@ class WallpaperRenderer(
 
     /** 视频实际用的增强档：自适应降级期间为 0（用户设置保持不变）。 */
     private fun effectiveVideoEnhanceMode(): Int = if (enhanceAutoOff) 0 else enhanceMode
+
+    /**
+     * 视频 HDR→SDR 的 tonemap 模式：0 = 不做，1 = PQ(ST2084)，2 = HLG。
+     *
+     * 由解码线程根据**解码器输出格式**（不是片源格式）决定：硬件解码器经常自己就把
+     * HDR 转成了 SDR，这时再做一次 tonemap 只会把画面压暗。见 VideoColor.shouldTonemap。
+     */
+    @Volatile private var videoTonemapMode = 0
+
+    /** 解码器报了输出色彩空间之后调用；换片/停止时复位为 0。 */
+    fun applyVideoTonemap(mode: Int) {
+        videoTonemapMode = mode.coerceIn(0, 2)
+    }
+
+
 
     /**
      * 每 [ADAPT_WINDOW_MS] 用"实际呈现的帧数"算一次 fps，并按源帧率决定要不要临时
@@ -1299,10 +1488,12 @@ class WallpaperRenderer(
             if (!surfaceReady || !egl.hasSurface) return
             if (lastRenderWasImage) {
                 if (canRepaintFromTexture()) renderImageFromTexture()
-            } else if (videoTexId != 0) {
+            } else if (videoTexId != 0 && videoDisplayW > 0f && videoDisplayH > 0f) {
                 // Video: recompute the quad; the frame itself arrives from the
                 // decoder. If it is throttled (power save), the transform is
                 // simply in place for the next presented frame.
+                // displayW/H == 0 说明几何状态刚被切换清空：这时重算会得到退化
+                // 的 quad（并错误地把 videoQuadReady 设回 true）。
                 refreshVideoQuad(videoDisplayW, videoDisplayH, videoScaleMode)
             }
         } catch (t: Throwable) {
@@ -1333,6 +1524,7 @@ class WallpaperRenderer(
             GLES20.glUniform1f(gl.imageSharpLoc, 0f)
             GLES20.glUniform1f(gl.imageEnhanceLoc, 0f)
             GLES20.glUniform1f(gl.imageDenoiseLoc, 0f)
+            GLES20.glUniform1f(gl.imageBlurLoc, 0f)
             GLES20.glUniform1f(gl.imageAlphaLoc, alpha)
             bg.position(0)
             GLES20.glEnableVertexAttribArray(gl.imagePosLoc)
@@ -1447,6 +1639,8 @@ class WallpaperRenderer(
             // skipping this pass saves one program switch + texture bind +
             // full-screen draw per presented frame (e.g. 30x/sec on video).
             if (!WallpaperGeometry.quadCoversScreen(quad)) drawBlackBackground()
+            // 重模糊（背景虚化）先跑：它自己切 program/FBO，之后恢复窗口 framebuffer。
+            val heavyBlurTex = maybeRenderHeavyBlur()
             GLES20.glUseProgram(gl.imageProgram)
             val texMatLoc = gl.imageTexMatLoc
             val texLoc = gl.imageTexLoc
@@ -1455,32 +1649,63 @@ class WallpaperRenderer(
 
             GLES20.glUniformMatrix4fv(texMatLoc, 1, false, gl.imageTexMatrix, 0)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, gl.imageTexId)
+            GLES20.glBindTexture(
+                GLES20.GL_TEXTURE_2D,
+                if (heavyBlurTex != 0) heavyBlurTex else gl.imageTexId,
+            )
             GLES20.glUniform1i(texLoc, 0)
-            updateImageScreenTexelDelta(quad)
+            updateImageScreenTexelDelta(quad, rotateCw != null)
             GLES20.glUniform2f(gl.imageTexelLoc, imageTexelX, imageTexelY)
-            GLES20.glUniform1f(
-                gl.imageSharpLoc,
-                sharpnessFor(bitmap.width.toFloat(), bitmap.height.toFloat(), scaleMode)
+            // 画质增强的档位统一由 EnhanceTuning 决定：显示时被缩小（< 1.0 倍）
+            // **整体旁路**（不锐化、不跑超分算法），放大越多档位越高，2.2 倍封顶。
+            val imageTuning = EnhanceTuning.params(
+                bitmap.width.toFloat(), bitmap.height.toFloat(),
+                screenW, screenH, scaleMode, qualityEnhance, sharpnessScale,
+                sourceAxesSwapped = rotateCw != null,
             )
-            GLES20.glUniform1f(
-                gl.imageEnhanceLoc,
-                WallpaperGeometry.enhancementStrength(
-                    bitmap.width.toFloat(), bitmap.height.toFloat(),
-                    screenW, screenH, scaleMode, qualityEnhance,
-                ),
-            )
+            // 档位只在变化时记一行：出"增强没生效"这类问题时，先看这里是不是
+            // 根本没进增强（bypass，或 enhancement=0 的 1:1 档），以及旋转素材
+            // 换轴后的档位是否与未旋转的等价换算一致。
+            if (!imageTuning.equals(lastLoggedImageTuning)) {
+                lastLoggedImageTuning = imageTuning
+                AppLog.d(
+                    TAG,
+                    "Image tuning: src=${bitmap.width}x${bitmap.height} " +
+                        "rotate=${rotateCw != null} " +
+                        "screen=${screenW.toInt()}x${screenH.toInt()} " +
+                        "bypass=${imageTuning.bypass} enhance=${imageTuning.enhancement} " +
+                        "sharp=${imageTuning.sharpness} chroma=${imageTuning.chromaKeep} " +
+                        "blur=${imageBlurRadiusPx}px",
+                )
+            }
+            GLES20.glUniform1f(gl.imageSharpLoc, imageTuning.sharpness)
+            GLES20.glUniform1f(gl.imageEnhanceLoc, imageTuning.enhancement)
             GLES20.glUniform2f(
                 gl.imageSrcTexelLoc,
                 1f / bitmap.width.coerceAtLeast(1),
                 1f / bitmap.height.coerceAtLeast(1),
             )
             GLES20.glUniform1f(gl.imageDenoiseLoc, lastImageDenoise)
-            GLES20.glUniform1f(gl.imageEnhanceModeLoc, enhanceMode.toFloat())
+            // 柔化（模糊 + 压暗）：紧跟在 denoise 之后，此时 imageTexelX/Y 已经算好。
+            applyImageBlurUniforms(heavyBlurTex)
+            // 旁路时把超分算法也关掉（uEnhanceMode = 0 走最便宜的分支）。
+            GLES20.glUniform1f(
+                gl.imageEnhanceModeLoc,
+                (if (imageTuning.bypass) 0 else enhanceMode).toFloat(),
+            )
+            GLES20.glUniform1f(gl.imageDebandLoc, imageTuning.deband)
+            GLES20.glUniform1f(gl.imageChromaKeepLoc, imageTuning.chromaKeep)
+            GLES20.glUniform1f(gl.imageEdgeDirectedLoc, imageTuning.edgeDirected)
+            GLES20.glUniform1f(gl.imageLocalContrastLoc, imageTuning.localContrast)
+            // uEasuScale = 每屏幕像素对应多少源纹素，两条轴分别对应纹理 u/v 轴。
+            // 转 90° 时纹理 u 轴映射到屏幕纵向（quad 纹理坐标被置换），分母要换成
+            // drawnH（与上面 mipmap 的换轴口径一致），否则 FSR1 采样相位偏。
+            val easuDenomW = if (rotateCw != null) drawnH else drawnW
+            val easuDenomH = if (rotateCw != null) drawnW else drawnH
             GLES20.glUniform2f(
                 gl.imageEasuScaleLoc,
-                bitmap.width.toFloat() / drawnW.coerceAtLeast(1f),
-                bitmap.height.toFloat() / drawnH.coerceAtLeast(1f),
+                bitmap.width.toFloat() / easuDenomW.coerceAtLeast(1f),
+                bitmap.height.toFloat() / easuDenomH.coerceAtLeast(1f),
             )
             GLES20.glUniform1f(gl.imageAlphaLoc, 1f)
 
@@ -1602,36 +1827,46 @@ class WallpaperRenderer(
 
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             if (!WallpaperGeometry.quadCoversScreen(quad)) drawBlackBackground()
+            val heavyBlurTex = maybeRenderHeavyBlur()
             GLES20.glUseProgram(gl.imageProgram)
 
             GLES20.glUniformMatrix4fv(gl.imageTexMatLoc, 1, false, gl.imageTexMatrix, 0)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, gl.imageTexId)
+            GLES20.glBindTexture(
+                GLES20.GL_TEXTURE_2D,
+                if (heavyBlurTex != 0) heavyBlurTex else gl.imageTexId,
+            )
             GLES20.glUniform1i(gl.imageTexLoc, 0)
-            updateImageScreenTexelDelta(quad)
+            updateImageScreenTexelDelta(quad, lastImageRotateCw != null)
             GLES20.glUniform2f(gl.imageTexelLoc, imageTexelX, imageTexelY)
-            GLES20.glUniform1f(
-                gl.imageSharpLoc,
-                sharpnessFor(imageSrcW, imageSrcH, lastImageScaleMode)
+            val redrawTuning = EnhanceTuning.params(
+                imageSrcW, imageSrcH,
+                screenW, screenH, lastImageScaleMode, qualityEnhance, sharpnessScale,
+                sourceAxesSwapped = lastImageRotateCw != null,
             )
-            GLES20.glUniform1f(
-                gl.imageEnhanceLoc,
-                WallpaperGeometry.enhancementStrength(
-                    imageSrcW, imageSrcH,
-                    screenW, screenH, lastImageScaleMode, qualityEnhance,
-                ),
-            )
+            GLES20.glUniform1f(gl.imageSharpLoc, redrawTuning.sharpness)
+            GLES20.glUniform1f(gl.imageEnhanceLoc, redrawTuning.enhancement)
             GLES20.glUniform2f(
                 gl.imageSrcTexelLoc,
                 1f / imageSrcW.coerceAtLeast(1f),
                 1f / imageSrcH.coerceAtLeast(1f),
             )
             GLES20.glUniform1f(gl.imageDenoiseLoc, lastImageDenoise)
-            GLES20.glUniform1f(gl.imageEnhanceModeLoc, enhanceMode.toFloat())
+            applyImageBlurUniforms(heavyBlurTex)
+            GLES20.glUniform1f(
+                gl.imageEnhanceModeLoc,
+                (if (redrawTuning.bypass) 0 else enhanceMode).toFloat(),
+            )
+            GLES20.glUniform1f(gl.imageDebandLoc, redrawTuning.deband)
+            GLES20.glUniform1f(gl.imageChromaKeepLoc, redrawTuning.chromaKeep)
+            GLES20.glUniform1f(gl.imageEdgeDirectedLoc, redrawTuning.edgeDirected)
+            GLES20.glUniform1f(gl.imageLocalContrastLoc, redrawTuning.localContrast)
+            val easuDenomW = if (lastImageRotateCw != null) drawnH else drawnW
+            val easuDenomH = if (lastImageRotateCw != null) drawnW else drawnH
             GLES20.glUniform2f(
                 gl.imageEasuScaleLoc,
-                imageSrcW / drawnW.coerceAtLeast(1f),
-                imageSrcH / drawnH.coerceAtLeast(1f),
+                imageSrcW / easuDenomW.coerceAtLeast(1f),
+                imageSrcH / easuDenomH.coerceAtLeast(1f),
             )
             GLES20.glUniform1f(gl.imageAlphaLoc, 1f)
 
@@ -1651,30 +1886,6 @@ class WallpaperRenderer(
     }
 
     /**
-     * Strength for the screen-space unsharp mask. The kernel samples neighbors
-     * ~1 SCREEN pixel away (see [imageScreenTexelDelta]), so it works on
-     * native, upscaled AND downscaled media — which is what makes the clarity
-     * option perceptible instead of only firing on rare magnified sources.
-     * Returns 0 for the "off" mode (sharpnessScale == 0), which reproduces the
-     * original sampling exactly.
-     */
-    private fun sharpnessFor(sourceW: Float, sourceH: Float, scaleMode: ScaleMode): Float {
-        if (sourceW <= 0f || sourceH <= 0f || screenW <= 0f || screenH <= 0f) return 0f
-        val scaleX = screenW / sourceW
-        val scaleY = screenH / sourceH
-        val upscale = when (scaleMode) {
-            ScaleMode.FIT -> minOf(scaleX, scaleY)
-            ScaleMode.FILL, ScaleMode.STRETCH -> maxOf(scaleX, scaleY)
-        }
-        val strength = sharpnessScale.coerceIn(0f, 2f)
-        if (strength <= 0f) return 0f
-        // Gentle always-on base (visible on every wallpaper) plus a boost when
-        // a low-res source is magnified to fill the screen.
-        val magnifyBoost = if (upscale > 1f) minOf(upscale - 1f, 3f) * 0.10f else 0f
-        return strength * (0.13f + magnifyBoost)
-    }
-
-    /**
      * UV step that equals ~1 screen pixel for a quad whose half-extents are
      * [halfW]/[halfH] (the texture footprint is halfW*screenW pixels wide).
      * Used by the screen-space sharpening kernel.
@@ -1683,19 +1894,23 @@ class WallpaperRenderer(
      * drawn on every fade frame too, and returning a Pair allocated one small
      * object per draw for no reason.
      */
-    private fun updateImageScreenTexelDelta(quad: FloatArray) {
+    private fun updateImageScreenTexelDelta(quad: FloatArray, rotated: Boolean = false) {
         val w = (quad[4] * screenW).coerceAtLeast(1f)
         val h = (kotlin.math.abs(quad[5]) * screenH).coerceAtLeast(1f)
-        imageTexelX = 1f / w
-        imageTexelY = 1f / h
+        // uTexelSize 是"1 个屏幕像素 = 多少 UV"。UV 的 u 轴平时对应屏幕横向；
+        // 素材转 90° 后（quad 纹理坐标被置换）u 轴对应屏幕纵向，两轴分母互换，
+        // 否则屏幕尺度的锐化核变成扁的。
+        imageTexelX = 1f / (if (rotated) h else w)
+        imageTexelY = 1f / (if (rotated) w else h)
     }
 
     /** Video counterpart of [updateImageScreenTexelDelta] (once per frame). */
-    private fun updateVideoScreenTexelDelta() {
+    private fun updateVideoScreenTexelDelta(rotated: Boolean = false) {
         val w = (videoQuadHalfW * screenW).coerceAtLeast(1f)
         val h = (videoQuadHalfH * screenH).coerceAtLeast(1f)
-        videoTexelX = 1f / w
-        videoTexelY = 1f / h
+        // 同 updateImageScreenTexelDelta：旋转时 u/v 轴对应的屏幕分母互换。
+        videoTexelX = 1f / (if (rotated) h else w)
+        videoTexelY = 1f / (if (rotated) w else h)
     }
 
     // ======== Video: MediaCodec + SurfaceTexture ========
@@ -1765,11 +1980,12 @@ class WallpaperRenderer(
         val handler = renderHandler ?: run { isVideoPlaying = false; return }
 
         videoDecodeThread = Thread({
-            // The decode thread shares the process with the UI. Background
-            // priority keeps it from stealing CPU from scrolling/composition
-            // on low-end devices; when the CPU is idle it still decodes at
-            // full speed.
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            // 解码线程的优先级：曾经是 BACKGROUND（nice +10，还会被打进后台
+            // 调度组）——系统一忙（典型场景就是刚开机的那几分钟）它就被饿着，
+            // 出帧晚 → 壁纸视频一顿一顿，而系统空闲时又恢复正常。
+            // 视频要是按时间轴出的，喂帧线程的延迟直接变成卡顿，
+            // 固定给 FOREGROUND(-2)：比 UI 低一档，但不会被后台任务挤走。
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_FOREGROUND)
             decodeLoop(uriStr, scaleMode, gen, handler)
         }, "VideoDecode").apply {
             // Daemon like every other helper thread here: a decode stuck in
@@ -1794,6 +2010,26 @@ class WallpaperRenderer(
         // The watchdog covers the window where this start was skipped because
         // of the UI mute and the unmute later failed to restart the thread.
         scheduleAudioWatchdog()
+    }
+
+    /**
+     * 切换开始时**先把声音停掉**（画面暂时还留在旧的一帧上）。
+     *
+     * 换到图片 / GIF 时，新素材要先解码（150~800ms），而停视频是在解码之后才做的
+     * （`stopVideoAndRender` 里）。这段时间旧视频的**声音**会继续放 —— 用户听到的
+     * 就是"都切到图片了，声音还慢半拍才停"。
+     *
+     * 这里只停音频（[AudioSession.stop] → 24ms 淡出 + pause + flush），不动画面：
+     * 旧的一帧留着，等新帧就绪再原子替换，因此不会闪黑。
+     *
+     * 如果这次切换最终失败、视频还留在屏幕上，音频看门狗（[evaluateAudioWatchdog]）
+     * 会把声音重新拉起来。
+     */
+    fun silenceVideoAudioForSwitch() {
+        if (!videoSoundEnabled) return
+        // 没有视频会话（当前就是图片/GIF）时 audio.stop() 也无事可做，这里提前返回。
+        if (currentVideoUri == null) return
+        audio.stop()
     }
 
     /**
@@ -1881,6 +2117,26 @@ class WallpaperRenderer(
      * the current playback pass); disabling stops it immediately. Nothing else
      * about playback changes - the video keeps its own clock either way.
      */
+    /**
+     * 壁纸音量 0–100：乘在系统音量上（100 = 不衰减），立即作用于正在播放的视频。
+     *
+     * 独立音量时乘的是「闹钟音量」那一档；两种情况下应用层都只能压小。
+     */
+    fun applyVideoSoundVolume(percent: Int) {
+        audio.setVolumeScale(percent.coerceIn(0, 100) / 100f)
+    }
+
+    /**
+     * 独立音量轨：切到闹钟音量轨，壁纸响度改由系统「闹钟音量」决定，媒体音量键与
+     * 其它 App 的媒体音量不再影响它。
+     *
+     * 现役轨道会被释放，音频线程在下一个 PCM 块就用新的 usage 重建，所以开关切换
+     * 在毫秒级生效，不用等下一段视频。
+     */
+    fun applyVideoSoundIndependent(enabled: Boolean) {
+        audio.setIndependentOutput(enabled)
+    }
+
     fun applyVideoSound(enabled: Boolean) {
         if (videoSoundEnabled == enabled) return
         videoSoundEnabled = enabled
@@ -2126,6 +2382,7 @@ class WallpaperRenderer(
             GLES20.glUniform1f(gl.imageSharpLoc, 0f)
             GLES20.glUniform1f(gl.imageEnhanceLoc, 0f)
             GLES20.glUniform1f(gl.imageDenoiseLoc, 0f)
+            GLES20.glUniform1f(gl.imageBlurLoc, 0f)
             GLES20.glUniform1f(gl.imageAlphaLoc, 1f)
 
             bg.position(0)
@@ -2148,19 +2405,68 @@ class WallpaperRenderer(
     internal fun renderVideoFrame(texMatrix: FloatArray) {
         try {
             if (!surfaceReady || !egl.hasSurface) return
+            // 新视频的 quad 还没设置好：这一帧不画，保留上一帧（见 videoQuadReady）。
+            if (!videoQuadReady) return
+            if (!texMatrixLogged) {
+                // 一次性诊断：补转是乘在它左边的，平台矩阵里有没有 v 轴翻转
+                // 直接决定"方向对不对"，出问题先看这一行。
+                texMatrixLogged = true
+                AppLog.d(TAG, "Video texMatrix: ${texMatrix.joinToString(",")}")
+            }
             val effectiveMatrix = if (videoExtraRotate) {
                 // Reused buffer: this used to allocate a FloatArray per frame.
-                val rotated = rotatedTexMatrix
-                android.opengl.Matrix.multiplyMM(
-                    rotated, 0,
-                    if (autoRotateClockwise) EXTRA_ROTATE_90_CW_MATRIX else EXTRA_ROTATE_90_CCW_MATRIX,
-                    0, texMatrix, 0
+                // 补转必须乘在平台矩阵**左边**（先转 quad 的 uv，再交给
+                // SurfaceTexture 的矩阵）。反过来会把旋转放进纹理空间，
+                // 平台矩阵带翻转时方向就反 180° —— 见 TexRotation.compose。
+                com.wallpaperswitcher.engine.TexRotation.compose(
+                    texMatrix, autoRotateClockwise, rotatedTexMatrix
                 )
-                rotated
+                rotatedTexMatrix
             } else {
                 texMatrix
             }
+            // 纹理矩阵把 quad 的 x 轴（屏幕横向）映射到纹理 v 轴时，源纹理两轴与
+            // 屏幕两轴是交换的（视频旋转元数据或引擎补转 90°）。直接按矩阵判轴，
+            // 不依赖"谁做的旋转"，两条旋转路径都覆盖。
+            val srcAxesSwapped = videoSrcW > 0f &&
+                kotlin.math.abs(effectiveMatrix[1]) > kotlin.math.abs(effectiveMatrix[0])
+            // 方向指纹：只在变化时打一行（每个视频通常 1~2 行）。
+            val orientKey = "$videoExtraRotate|$autoRotateClockwise|" +
+                "${videoSrcW.toInt()}x${videoSrcH.toInt()}|" +
+                "${videoDisplayW.toInt()}x${videoDisplayH.toInt()}|" +
+                "${effectiveMatrix[0]},${effectiveMatrix[1]}," +
+                "${effectiveMatrix[4]},${effectiveMatrix[5]}"
+            if (orientKey != lastOrientLogKey) {
+                lastOrientLogKey = orientKey
+                AppLog.d(
+                    TAG,
+                    "Video orient: extra=$videoExtraRotate cw=$autoRotateClockwise " +
+                        "src=${videoSrcW.toInt()}x${videoSrcH.toInt()} " +
+                        "disp=${videoDisplayW.toInt()}x${videoDisplayH.toInt()} " +
+                        "screen=${screenW.toInt()}x${screenH.toInt()} " +
+                        "axesSwapped=$srcAxesSwapped " +
+                        "m=(${effectiveMatrix[0]},${effectiveMatrix[1]},${effectiveMatrix[4]},${effectiveMatrix[5]})",
+                )
+            }
             val now = SystemClock.elapsedRealtime()
+            // 隐藏期间（息屏/被遮挡）本来就不出画：这段暂停时间绝不能算进
+            // 帧率窗口。旧代码把 10~380s 的暂停摊进窗口，于是恢复后第一行
+            // "Video present" 报 0.0~0.9fps —— 假掉帧，真正的卡顿反而被掩盖。
+            if (powerSaveMode) {
+                if (videoPresentWindowStart != 0L || renderFpsWindowStart != 0L) {
+                    videoPresentWindowStart = 0L
+                    videoPresentFrames = 0
+                    videoPresentMinGapMs = Long.MAX_VALUE
+                    videoPresentMaxGapMs = 0L
+                    lastPresentAtMs = 0L
+                    renderFpsWindowStart = 0L
+                    renderFpsCount = 0
+                    adaptWindowStart = 0L
+                    adaptFrames = 0
+                }
+                lastVideoFrameAt = now
+                return
+            }
             if (gl.videoProgram == 0 || videoTexId == 0) {
                 // Throttled: this runs once per frame, and an unthrottled line
                 // here (plus AppLog's per-line flush) would turn a rendering
@@ -2215,15 +2521,6 @@ class WallpaperRenderer(
                 lastRenderLogAt = now
                 AppLog.d(TAG, "Video frame rendered: tex=$videoTexId screen=${screenW.toInt()}x${screenH.toInt()} last=$lastVideoFrameAt")
             }
-            // Screen-off power save: the texture was already updated above, so
-            // playback state keeps advancing; just skip the invisible draw +
-            // buffer swap (the biggest GPU cost). lastVideoFrameAt stays fresh
-            // so the health monitor never mistakes throttled playback for a
-            // stall, and the next screen-on frame presents immediately.
-            if (powerSaveMode) {
-                lastVideoFrameAt = now
-                return
-            }
             // Only wipe the framebuffer when the video quad leaves part of the
             // window uncovered (FIT letterbox): there the previous frame would
             // otherwise stay visible ("the old video stays on screen after
@@ -2250,31 +2547,72 @@ class WallpaperRenderer(
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, videoTexId)
             GLES20.glUniform1i(texLoc, 0)
-            updateVideoScreenTexelDelta()
+            updateVideoScreenTexelDelta(srcAxesSwapped)
             GLES20.glUniform2f(gl.videoTexelLoc, videoTexelX, videoTexelY)
-            GLES20.glUniform1f(gl.videoSharpLoc, sharpnessFor(videoDisplayW, videoDisplayH, videoScaleMode))
             // The gate must use the DECODED texture size: a 4K clip is decoded
             // down to ~screen pixels, and comparing its original size made the
             // strength ~0 even though the texture IS being magnified.
             val enhancedSourceW = if (videoSrcW > 0f) videoSrcW else videoDisplayW
             val enhancedSourceH = if (videoSrcH > 0f) videoSrcH else videoDisplayH
-            val videoEnhance = WallpaperGeometry.enhancementStrength(
+            // 和图片共用同一套档位：显示时被缩小（< 1.0 倍）旁路（这时锐化/去噪只会磨细节）。
+            //
+            // 锐化/档位都用**解码后的纹理尺寸**（videoSrcW/H）而不是"上屏前的显示尺寸"：
+            // 4K 片源被解码到屏宽后，按原始尺寸算出来是"缩小的"，锐化会被白白关掉。
+            val videoTuning = EnhanceTuning.params(
                 enhancedSourceW, enhancedSourceH, screenW, screenH,
-                videoScaleMode, qualityEnhance,
+                videoScaleMode, qualityEnhance, sharpnessScale,
+                sourceAxesSwapped = srcAxesSwapped,
             )
-            GLES20.glUniform1f(gl.videoEnhanceLoc, videoEnhance)
+            // 视频增强档位只在变化时记一行：出"毛刺/没效果"这类问题时，先看这里
+            // 是不是根本没进增强（bypass，或 enhancement=0 的 1:1 档）。
+            if (!videoTuning.equals(lastLoggedVideoTuning)) {
+                lastLoggedVideoTuning = videoTuning
+                AppLog.d(
+                    TAG,
+                    "Video tuning: src=${enhancedSourceW.toInt()}x${enhancedSourceH.toInt()} " +
+                        "screen=${screenW.toInt()}x${screenH.toInt()} " +
+                        "bypass=${videoTuning.bypass} enhance=${videoTuning.enhancement} " +
+                        "sharp=${videoTuning.sharpness} " +
+                        "denoise=${0.12f + 0.18f * videoTuning.enhancement} " +
+                        "deblock=${videoTuning.deblock} local=${videoTuning.localContrast}",
+                )
+            }
+            GLES20.glUniform1f(gl.videoSharpLoc, videoTuning.sharpness)
+            GLES20.glUniform1f(gl.videoEnhanceLoc, videoTuning.enhancement)
             // 视频不做逐帧检测：按放大倍数给一个固定的小降噪强度（高倍率下再
             // 大会把细节磨掉，反而不像"增强"）。
-            GLES20.glUniform1f(gl.videoDenoiseLoc, 0.22f * videoEnhance)
+            // 视频降噪随放大倍数走：本机素材是 576x1024，2.5x 放大后压缩噪点会被
+            // 锐化放大成"毛刺"。0.12+t 时底噪已明显；改成 0.12 + 0.18*t（满档 0.30）
+            // —— 这个降噪是颜色距离加权的，只在"和中心像素很不一样"的方向上才收，
+            // 边缘不会被磨平。
+            GLES20.glUniform1f(
+                gl.videoDenoiseLoc,
+                0.12f + 0.18f * videoTuning.enhancement,
+            )
+            // 强边缘处锐化打折（抑制过锐描边在运动时的闪烁）
+            GLES20.glUniform1f(gl.videoHaloGuardLoc, videoTuning.haloGuard)
             val videoDrawnW = (videoQuadHalfW * screenW).coerceAtLeast(1f)
             val videoDrawnH =
                 (kotlin.math.abs(videoQuadHalfH) * screenH).coerceAtLeast(1f)
-            // 自适应降级期间这里给 0（等效"关闭增强"），用户设置本身不变。
-            GLES20.glUniform1f(gl.videoEnhanceModeLoc, effectiveVideoEnhanceMode().toFloat())
+            // 自适应降级期间这里给 0（等效"关闭增强"），用户设置本身不变；
+            // 旁路时同样给 0（不跑 EASU/Anime4K）。
+            GLES20.glUniform1f(
+                gl.videoEnhanceModeLoc,
+                (if (videoTuning.bypass) 0 else effectiveVideoEnhanceMode()).toFloat(),
+            )
+            GLES20.glUniform1f(gl.videoDebandLoc, videoTuning.deband)
+            GLES20.glUniform1f(gl.videoChromaKeepLoc, videoTuning.chromaKeep)
+            GLES20.glUniform1f(gl.videoEdgeDirectedLoc, videoTuning.edgeDirected)
+            GLES20.glUniform1f(gl.videoLocalContrastLoc, videoTuning.localContrast)
+            GLES20.glUniform1f(gl.videoDeblockLoc, videoTuning.deblock)
+            // HDR→SDR：只有解码器输出**确实**是 PQ/HLG 时才非 0（见 VideoColor）。
+            GLES20.glUniform1f(gl.videoTonemapLoc, videoTonemapMode.toFloat())
+            val easuDenomW = if (srcAxesSwapped) videoDrawnH else videoDrawnW
+            val easuDenomH = if (srcAxesSwapped) videoDrawnW else videoDrawnH
             GLES20.glUniform2f(
                 gl.videoEasuScaleLoc,
-                if (videoSrcW > 0f) videoSrcW / videoDrawnW else 0f,
-                if (videoSrcH > 0f) videoSrcH / videoDrawnH else 0f,
+                if (videoSrcW > 0f) videoSrcW / easuDenomW else 0f,
+                if (videoSrcH > 0f) videoSrcH / easuDenomH else 0f,
             )
             GLES20.glUniform2f(
                 gl.videoSrcTexelLoc,
@@ -2331,9 +2669,22 @@ class WallpaperRenderer(
      */
     internal fun cleanupVideoResourcesOnRenderThread() {
         logPassFrameRate()
+        // 换片/停止：tonemap 模式属于"这一条视频"，复位避免影响下一段。
+        videoTonemapMode = 0
+        // 注意：这里**不要**把 videoQuadFullscreen 归零后继续画 —— 新视频的
+        // quad 还没设置时那条分支会先清黑再画黑背景，切换瞬间就是整屏黑。
+        // 用 videoQuadReady 拦住绘制，等 refreshVideoQuad 设好再放行。
+        videoQuadReady = false
         videoQuadFullscreen = false
         videoSrcW = 0f
         videoSrcH = 0f
+        // 这条视频的"上屏朝向"也随它失效：新视频的 setup 会重新写入。
+        // 旧值留着的话，中间任何一次重绘（转屏/改缩放模式/过渡）都会拿
+        // 上一条的宽高去算补转，画面就转 90°（方向再对不上就是 180°），
+        // 直到新视频真的画出第一帧才恢复 —— "解锁回桌面视频先倒一下"。
+        videoDisplayW = 0f
+        videoDisplayH = 0f
+        videoExtraRotate = false
         try { surfaceTexture?.release() } catch (_: Exception) {}
         surfaceTexture = null
         try { codecSurface?.release() } catch (_: Exception) {}
@@ -2362,6 +2713,9 @@ class WallpaperRenderer(
     }
 
     private fun cleanupGlResources() {
+        // FBO/纹理名字只对当前 EGL 上下文有效：清理 GL 资源时必须一起丢掉，
+        // 否则上下文重建后 BlurPass 会拿着失效的名字继续画（黑屏/GL 错误）。
+        blurPass.release()
         gl.cleanup()
         // Drop the retained bitmap reference so release() frees it promptly.
         lastImageBitmap = null
@@ -2434,17 +2788,39 @@ class WallpaperRenderer(
     internal fun logPassFrameRate() {
         if (renderFpsWindowStart > 0L && renderFpsCount > 0) {
             val elapsed = (SystemClock.elapsedRealtime() - renderFpsWindowStart).coerceAtLeast(1L)
+            // 解码线程在这一个 pass 里被调度器"排队"了多久：runq 高 = CPU 被抢
+            // （最典型的就是刚开机那几分钟），runq 低而出帧少 = 解码/读文件慢。
+            val stat = readThreadSchedStat(android.os.Process.myTid())
+            val startStat = passSchedStatStart
+            val schedText = if (stat != null && startStat != null) {
+                " cpu=%dms runq=%dms".format(
+                    (stat.first - startStat.first) / 1_000_000L,
+                    (stat.second - startStat.second) / 1_000_000L
+                )
+            } else {
+                ""
+            }
             AppLog.d(
                 TAG,
-                "Video pass: %d frames presented in %dms (%.1f fps)".format(
-                    renderFpsCount, elapsed, renderFpsCount * 1000f / elapsed
+                "Video pass: %d frames presented in %dms (%.1f fps)%s".format(
+                    renderFpsCount, elapsed, renderFpsCount * 1000f / elapsed, schedText
                 )
             )
         }
+        passSchedStatStart = null
         // Reset the window so the per-minute diagnostic only measures continuous
         // playback, not idle gaps between switches.
         renderFpsWindowStart = 0L
         renderFpsCount = 0
+    }
+
+    /** 当前线程累计 [运行时间, 队列等待时间]（/proc schedstat，诊断用）。 */
+    internal fun readThreadSchedStat(tid: Int): Pair<Long, Long>? = try {
+        val parts = java.io.File("/proc/self/task/$tid/schedstat").readText()
+            .trim().split(" ")
+        parts[0].toLong() to parts[1].toLong()
+    } catch (_: Throwable) {
+        null
     }
 
     /**

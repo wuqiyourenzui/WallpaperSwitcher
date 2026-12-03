@@ -1,5 +1,7 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiChip
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -106,6 +108,18 @@ fun RssSourceEditScreen(
     var sourceType by remember(sourceId) { mutableStateOf(source.type) }
     var articleStyle by remember(sourceId) { mutableStateOf(source.articleStyle) }
     var enabled by remember(sourceId) { mutableStateOf(source.enabled) }
+    // 抓取限制（0 = 用内置默认，见 RssSync / ImageApiRules）。
+    var maxPerFetch by remember(sourceId) {
+        mutableStateOf(if (source.maxPerFetch > 0) source.maxPerFetch.toString() else "")
+    }
+    var keepCount by remember(sourceId) {
+        mutableStateOf(if (source.keepCount > 0) source.keepCount.toString() else "")
+    }
+    var cooldownMinutes by remember(sourceId) {
+        mutableStateOf(
+            if (source.refreshCooldownMinutes > 0) source.refreshCooldownMinutes.toString() else ""
+        )
+    }
     var cookieJar by remember(sourceId) {
         mutableStateOf(RssSourceEditor.fieldValue(source.rawJson, "enabledCookieJar") != "false")
     }
@@ -202,7 +216,16 @@ fun RssSourceEditScreen(
         for ((key, value) in fields) changes[key] = value
         changes["sourceGroup"] = group
         changes["enabledCookieJar"] = if (cookieJar) "true" else "false"
-        changes["articleStyle"] = articleStyle.toString()
+        // 图片 API 源默认三列网格（缩略图就是图本身）；用户手动选过就尊重用户。
+        val style = if (
+            sourceType == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API &&
+            articleStyle == 0
+        ) {
+            4
+        } else {
+            articleStyle
+        }
+        changes["articleStyle"] = style.toString()
         return viewModel.rssSourceSave(
             source = source,
             name = name,
@@ -211,6 +234,9 @@ fun RssSourceEditScreen(
             enabled = enabled,
             changes = changes,
             rawOverride = if (rawMode) rawText else null,
+            maxPerFetch = maxPerFetch.trim().toIntOrNull() ?: 0,
+            keepCount = keepCount.trim().toIntOrNull() ?: 0,
+            refreshCooldownMinutes = cooldownMinutes.trim().toIntOrNull() ?: 0,
         )
     }
 
@@ -337,17 +363,120 @@ fun RssSourceEditScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    // 图片 API 源的 url 是**多行端点列表**（每行一个接口），
+                    // 其它类型仍然是一条 feed 地址。
+                    val isImageApi = sourceType == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API
+                    // 图片 API：分类开关。栗次元有 14 个分类，逐个手写端点太麻烦，
+                    // 点一下就是「这个分类要不要」，端点文本由 ImageApiRules 统一生成
+                    // （每个分类一条端点：实测一次请求只能要一个分类）。
+                    if (isImageApi) {
+                        val selectedCats = remember(url) {
+                            com.wallpaperswitcher.engine.ImageApiRules
+                                .selectedFrom(url)
+                        }
+                        Text(
+                            text = stringResource(R.string.rss_edit_api_categories),
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(top = 4.dp),
+                        )
+                        // 两行 chip：每行一个可横向滚动的 Row，避免 14 个分类撑爆表单。
+                        for (chunk in com.wallpaperswitcher.engine.ImageApiRules
+                            .ALCY_CATEGORIES.chunked(3)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                for (cat in chunk) {
+                                    HiChip(
+                                        selected = cat.key in selectedCats,
+                                        onClick = {
+                                            val next = if (cat.key in selectedCats) {
+                                                selectedCats - cat.key
+                                            } else {
+                                                selectedCats + cat.key
+                                            }
+                                            url = com.wallpaperswitcher.engine.ImageApiRules
+                                                .endpointsFor(
+                                                    com.wallpaperswitcher.engine.ImageApiRules.ALCY_HOST,
+                                                    next,
+                                                )
+                                        },
+                                        label = if (cat.video) "${cat.label} · 视频" else cat.label,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                repeat(3 - chunk.size) { Spacer(modifier = Modifier.weight(1f)) }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = url,
                         onValueChange = { url = it },
-                        label = { Text(stringResource(R.string.rss_edit_url)) },
-                        singleLine = true,
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (isImageApi) R.string.rss_edit_url_api
+                                    else R.string.rss_edit_url
+                                )
+                            )
+                        },
+                        singleLine = !isImageApi,
+                        minLines = if (isImageApi) 4 else 1,
+                        supportingText = if (isImageApi) {
+                            { Text(stringResource(R.string.rss_edit_url_api_hint)) }
+                        } else {
+                            null
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = group,
                         onValueChange = { group = it },
                         label = { Text(stringResource(R.string.rss_edit_group)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    // 抓取限制（用户要求可自定义）：留空 = 用内置默认。
+                    SectionTitle(stringResource(R.string.rss_edit_limits))
+                    OutlinedTextField(
+                        value = maxPerFetch,
+                        onValueChange = { maxPerFetch = it.filter { c -> c.isDigit() }.take(4) },
+                        label = { Text(stringResource(R.string.rss_edit_max_per_fetch)) },
+                        placeholder = {
+                            Text(
+                                if (sourceType == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) "32"
+                                else stringResource(R.string.rss_edit_limit_none)
+                            )
+                        },
+                        supportingText = { Text(stringResource(R.string.rss_edit_max_per_fetch_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = keepCount,
+                        onValueChange = { keepCount = it.filter { c -> c.isDigit() }.take(5) },
+                        label = { Text(stringResource(R.string.rss_edit_keep_count)) },
+                        placeholder = {
+                            Text(
+                                if (sourceType == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) "64"
+                                else "1000"
+                            )
+                        },
+                        supportingText = { Text(stringResource(R.string.rss_edit_keep_count_hint)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = cooldownMinutes,
+                        onValueChange = { cooldownMinutes = it.filter { c -> c.isDigit() }.take(5) },
+                        label = { Text(stringResource(R.string.rss_edit_cooldown_minutes)) },
+                        placeholder = {
+                            Text(
+                                if (sourceType == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) "10"
+                                else "0"
+                            )
+                        },
+                        supportingText = { Text(stringResource(R.string.rss_edit_cooldown_hint)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -360,12 +489,13 @@ fun RssSourceEditScreen(
                             0 to R.string.rss_edit_type_web,
                             1 to R.string.rss_edit_type_image,
                             2 to R.string.rss_edit_type_video,
+                            3 to R.string.rss_edit_type_api,
                         )) {
-                            FilterChip(
+                            HiChip(
                                 selected = sourceType == value,
                                 onClick = { sourceType = value },
-                                label = { Text(stringResource(labelRes)) },
-                                modifier = Modifier.weight(1f)
+                                label = stringResource(labelRes),
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -384,11 +514,11 @@ fun RssSourceEditScreen(
                             3 to R.string.rss_style_staggered,
                             4 to R.string.rss_style_grid3,
                         )) {
-                            FilterChip(
+                            HiChip(
                                 selected = articleStyle == value,
                                 onClick = { articleStyle = value },
-                                label = { Text(stringResource(labelRes)) },
-                                modifier = Modifier.weight(1f)
+                                label = stringResource(labelRes),
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -571,7 +701,7 @@ fun RssSourceEditScreen(
     }
 
     fullscreenKey?.let { key ->
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { fullscreenKey = null },
             title = {
                 Text(
@@ -605,7 +735,7 @@ fun RssSourceEditScreen(
     }
 
     if (debugOpen) {
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { debugOpen = false },
             title = { Text(stringResource(R.string.rss_debug_title)) },
             text = {
@@ -653,7 +783,7 @@ fun RssSourceEditScreen(
 
     if (variableDialog) {
         val variableComment = RssSourceEditor.fieldValue(source.rawJson, "variableComment")
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { variableDialog = false },
             title = { Text(stringResource(R.string.rss_edit_variable)) },
             text = {
@@ -702,7 +832,7 @@ fun RssSourceEditScreen(
     }
 
     if (confirmDelete) {
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text(stringResource(R.string.rss_delete_title)) },
             text = { Text(stringResource(R.string.rss_delete_message, source.name)) },

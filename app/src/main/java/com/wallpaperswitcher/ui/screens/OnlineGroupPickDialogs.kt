@@ -1,5 +1,6 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,13 @@ import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -49,7 +57,7 @@ internal fun GroupPickerDialog(
     onPick: (groupId: Long) -> Unit,
     onCreateGroup: () -> Unit,
 ) {
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.online_viewer_group_pick)) },
         text = {
@@ -108,7 +116,7 @@ internal fun CreateGroupDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.online_group_create)) },
         text = {
@@ -130,6 +138,70 @@ internal fun CreateGroupDialog(
     )
 }
 
+/**
+ * 压缩包密码输入（ZipCrypto）。
+ *
+ * 网盘上的图包很多是加密 zip：列表能看（只读中央目录），但取图必须解密。
+ * 输一次就够，导入勾选的条目时复用。
+ */
+@Composable
+internal fun ArchivePasswordDialog(
+    archiveName: String,
+    initial: String,
+    /** 上一次校验失败：保留输入内容，只加一行红字。 */
+    error: Boolean = false,
+    /** 正在校验（读 12 字节加密头，通常一瞬间）。 */
+    verifying: Boolean = false,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    // key 只跟包名走：校验失败时不要重置输入框，用户才能改几个字符重试。
+    var value by remember(archiveName) { mutableStateOf(initial) }
+    HiAlertDialog(
+        onDismissRequest = { if (!verifying) onDismiss() },
+        title = { Text(stringResource(R.string.online_archive_password_label)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    archiveName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (error) {
+                    Text(
+                        stringResource(R.string.online_archive_wrong_password),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = value.isNotBlank() && !verifying,
+                onClick = { onConfirm(value) },
+            ) {
+                Text(
+                    if (verifying) stringResource(R.string.online_archive_verifying)
+                    else stringResource(R.string.action_ok)
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !verifying, onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
+}
+
 /** 添加进度：文件名 + 已下载/总大小 + 百分比条（视频动辄几百 MB，必须有反馈）。 */
 @Composable
 internal fun AddToGroupProgressDialog(
@@ -142,7 +214,7 @@ internal fun AddToGroupProgressDialog(
     } else {
         0f
     }
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = {},
         title = { Text(name) },
         text = {

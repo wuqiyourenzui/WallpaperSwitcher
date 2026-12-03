@@ -12,7 +12,7 @@ import androidx.room.migration.Migration
         GroupSchedule::class, RecentShown::class, OnlineSource::class, OnlineItem::class,
         RssSource::class, RssArticle::class
     ],
-        version = 18,
+        version = 19,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -390,6 +390,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 订阅源的自定义抓取限制（每轮上限 / 保留上限 / 刷新冷却）。
+         *
+         * 三列都带 NOT NULL DEFAULT 0：0 表示"用该类型的内置默认"，所以老数据
+         * 升级上来行为完全不变（图片 API 仍是 32 / 64 / 10 分钟）。
+         */
+        private val MIGRATION_18_19 = object : Migration(18, 19) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `rss_sources` ADD COLUMN `maxPerFetch` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `rss_sources` ADD COLUMN `keepCount` INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL(
+                    "ALTER TABLE `rss_sources` " +
+                        "ADD COLUMN `refreshCooldownMinutes` INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -403,7 +424,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
                         MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
                         MIGRATION_16_17,
-                        MIGRATION_17_18
+                        MIGRATION_17_18,
+                        MIGRATION_18_19
                     )
                     .build()
                     .also { INSTANCE = it }

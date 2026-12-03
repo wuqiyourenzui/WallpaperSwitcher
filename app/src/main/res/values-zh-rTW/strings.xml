@@ -51,6 +51,14 @@
     <string name="button_color_white">白色</string>
     <string name="button_color_black">黑色</string>
     <string name="settings_switch_mode">切換模式</string>
+
+
+
+
+    <string name="settings_recent_no_repeat_off">關閉</string>
+    <string name="settings_recent_no_repeat_value">最近 %1$d 張</string>
+    <string name="settings_recent_no_repeat_hint">隨機模式下避開剛顯示過的圖；只影響「隨機」，洗牌與順序本來就天然去重</string>
+    <string name="settings_recent_no_repeat">最近 N 張不重複</string>
     <string name="switch_mode_random">隨機</string>
     <string name="switch_mode_sequential">順序</string>
     <string name="switch_mode_shuffle">洗牌</string>
@@ -86,6 +94,13 @@
     <string name="settings_usage_access_hint">點此授權「使用情況存取」</string>
     <string name="settings_video_sound">影片壁紙播放聲音</string>
     <string name="settings_video_sound_hint">桌面可見時播放聲音，其餘場景靜音</string>
+    <string name="settings_video_sound_volume">壁紙音量</string>
+    <string name="settings_video_sound_volume_hint">0–100%：乘在系統媒體音量上，最大等於系統音量</string>
+    <string name="settings_video_sound_independent">獨立音量</string>
+    <string name="settings_video_sound_independent_hint">改用鬧鐘音量軌：媒體音量鍵和其它 App 的媒體音量都不再影響壁紙；響度上限 = 系統「鬧鐘音量」；接耳機時優先出聲到耳機</string>
+    <string name="settings_video_sound_alarm_volume">目前鬧鐘音量 %1$d/%2$d</string>
+    <string name="settings_video_sound_alarm_open">去系統設定調鬧鐘音量</string>
+    <string name="settings_video_sound_alarm_restore">上一版可能把鬧鐘音量抬到最大 · 恢復到 %1$d</string>
     <string name="settings_lock_timer">鎖屏定時切換</string>
     <string name="settings_lock_timer_hint">按下方間隔單獨更換鎖屏壁紙</string>
     <string name="settings_lock_interval">鎖屏切換間隔</string>
@@ -95,6 +110,12 @@
     <string name="settings_button_alpha">透明度</string>
     <string name="settings_button_alpha_hint" formatted="false">數值越低按鈕越透明（預設 10%）</string>
     <string name="settings_button_color">按鈕顏色</string>
+    <string name="settings_button_size">按鈕大小</string>
+    <string name="settings_button_size_hint" formatted="false">拖動調整，放開立即生效（預設 48dp）</string>
+    <string name="settings_button_gesture">手勢</string>
+    <string name="settings_button_gesture_hint" formatted="false">點一下＝下一張 · 快速點兩下＝上一張</string>
+    <string name="floating_previous_ok">已退回上一張</string>
+    <string name="floating_previous_none">還沒有可退回的上一張</string>
     <string name="button_color_custom">自訂</string>
     <string name="settings_button_text">按鈕文字</string>
     <string name="settings_button_text_custom">自訂文字</string>
@@ -109,6 +130,9 @@
     <string name="settings_theme_color">主題顏色</string>
     <string name="theme_color_system">跟隨系統</string>
     <string name="settings_section_logs">執行日誌</string>
+    <string name="settings_section_wallpaper">桌布與切換</string>
+    <string name="settings_section_media">媒體與儲存</string>
+    <string name="settings_section_app">應用程式與外觀</string>
     <string name="settings_export_logs">匯出執行日誌</string>
     <string name="settings_export_logs_hint">含裝置資訊、設定與執行日誌，便於開發者排查問題</string>
     <string name="action_exporting">匯出中…</string>
@@ -124,11 +148,15 @@
     <string name="settings_section_power">電量消耗</string>
     <string name="settings_power_hint">使用協程排程，電量消耗極低。</string>
     <string name="settings_section_about">關於</string>
-    <string name="about_version">壁紙切換 v1.1</string>
+    <string name="about_version">壁紙切換 %1$s</string>
     <string name="about_desc">輕量級壁紙自動切換工具，支援群組管理與多種切換模式。</string>
     <string name="settings_auto_scan_interval">自動掃描間隔</string>
     <string name="settings_auto_scan_interval_hint">最短約 15 分鐘，實際由系統排程</string>
     <string name="action_cancel">取消</string>
+    <string name="online_archive_need_password">壓縮檔已加密，加入裡面的圖片需要密碼</string>
+    <string name="online_archive_wrong_password">密碼不正確，請重新輸入</string>
+    <string name="online_archive_verifying">驗證中…</string>
+    <string name="online_archive_password_label">壓縮檔密碼</string>
     <string name="action_ok">確定</string>
     <string name="interval_custom">自訂時間</string>
     <string name="interval_seconds_label">秒數</string>
@@ -229,6 +257,13 @@
     <string name="sort_media_first">媒體多優先</string>
     <string name="sort_name">名稱排序</string>
     <string name="sort_time">時間排序</string>
+    <string name="sort_desc">倒序</string>
+    <string name="sort_asc">正序</string>
+    <string name="sort_by_size">大小</string>
+    <string name="sort_by_name">名稱</string>
+    <string name="sort_default">預設順序</string>
+    <string name="sort_by_time">時間</string>
+    <string name="sort_by_created">建立時間</string>
     <string name="state_scanning_folders">正在掃描資料夾...</string>
     <string name="folder_empty_scan">未掃描到包含圖片或影片的資料夾</string>
     <string name="folder_empty_filter">沒有符合的資料夾</string>
@@ -370,6 +405,16 @@
     <string name="group_days_weekdays">工作日</string>
     <!-- 分組素材類型 -->
     <string name="group_media_label">素材</string>
+
+
+
+
+    <string name="group_sort_label">排序</string>
+    <string name="group_sort_newest">時間倒序（新→舊）</string>
+    <string name="group_sort_oldest">時間順序（舊→新）</string>
+    <string name="group_sort_video_first">影片在前</string>
+    <string name="group_sort_image_first">圖片在前</string>
+    <string name="group_sort_hint">只改變這個分組裡的排列；「順序」模式按時間方向取圖</string>
     <string name="group_media_both">圖片和影片</string>
     <string name="group_media_image">僅圖片</string>
     <string name="group_media_video">僅影片</string>
@@ -386,6 +431,9 @@
     <string name="settings_video_play_to_end_repeats">播放次數</string>
     <string name="settings_video_play_to_end_repeats_hint">影片播完幾次後切換（與定時切換無關）；手動/解鎖切換照常立即生效</string>
     <string name="settings_video_play_to_end_repeats_value">%1$d 次</string>
+
+    <string name="settings_video_play_to_end_only_video">只切換影片</string>
+    <string name="settings_video_play_to_end_only_video_hint">開啟後播完只換影片/GIF，不會切到圖片；沒有其他動圖時繼續播放目前這段</string>
     <string name="settings_video_play_to_end_repeats_input">播放次數（正整數）</string>
     <string name="settings_video_loop">影片循環播放</string>
     <string name="settings_video_loop_hint">循環播放影片桌布；關閉後只播一次並停在最後一格</string>
@@ -410,6 +458,7 @@
     <string name="title_subscriptions">訂閱</string>
     <string name="nav_subscriptions">訂閱</string>
     <string name="rss_empty">還沒有訂閱源，點右下角新增，或匯入閱讀(Legado)的訂閱源</string>
+    <string name="rss_empty_hint">加一個 RSS / 網頁來源，就能把它裡面的圖片和影片收進分組</string>
     <string name="rss_add">新增訂閱源</string>
     <string name="rss_import_legado">匯入閱讀(Legado)訂閱源</string>
     <string name="rss_delete_title">刪除訂閱源</string>
@@ -429,10 +478,10 @@
     <string name="rss_edit_all_fields_hint">與閱讀源 JSON 一一對應：留空即從源裡刪除該欄位，改完按儲存生效。</string>
     <string name="rss_edit_field_key">欄位名稱</string>
     <string name="rss_edit_add_field">新增欄位</string>
-    <string name="settings_rss_download_dir">訂閱圖片下載目錄</string>
+    <string name="settings_rss_download_dir">下載目錄（訂閱 + 網盤）</string>
     <string name="settings_rss_download_dir_default">應用私有目錄（預設，不佔相簿）</string>
     <string name="settings_rss_download_dir_reset">恢復預設目錄</string>
-    <string name="settings_rss_download_dir_saved">已切換下載目錄，新匯入的圖片會存到該資料夾</string>
+    <string name="settings_rss_download_dir_saved">已切換下載目錄，訂閱與網盤的新檔案都會儲存到這裡</string>
     <string name="settings_rss_download_dir_reset_done">已恢復為應用私有目錄</string>
     <string name="rss_article">文章</string>
     <string name="rss_open_in_browser">用瀏覽器開啟</string>
@@ -656,11 +705,17 @@
     <string name="pick_archive">壓縮檔</string>
     <string name="rss_use_this_video">用這個影片</string>
     <string name="online_netdisk_section">網盤來源</string>
+    <string name="online_netdisk_group_display">顯示</string>
+    <string name="online_netdisk_group_account">帳號</string>
+    <string name="online_netdisk_group_connection">連線</string>
     <string name="online_netdisk_add">新增網盤（WebDAV）</string>
     <string name="online_netdisk_none">還沒有新增網盤來源</string>
+    <string name="online_netdisk_empty_hint">填一個 WebDAV 位址（NAS、雲端硬碟都行），就能直接把檔案拿來當桌布</string>
     <string name="online_netdisk_edit_title">編輯網盤來源</string>
     <string name="online_netdisk_name">名稱（可留空）</string>
-    <string name="online_netdisk_url_webdav">位址，如 http://192.168.1.10:5244/dav</string>
+    <string name="online_netdisk_url_webdav">位址，如 http:\/\/192.168.1.10:5244\/dav 或 smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_url_hint">http:\/\/192.168.1.10:5244\/dav 或 smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_address">位址</string>
     <string name="online_netdisk_path">目錄，如 /桌布</string>
     <string name="online_netdisk_user">使用者名稱</string>
     <string name="online_netdisk_password">密碼（留空＝不修改）</string>
@@ -671,6 +726,10 @@
     <string name="online_netdisk_testing">正在測試…</string>
     <string name="online_netdisk_test_fail">連線失敗：%1$s</string>
     <string name="online_netdisk_browse_hint">點開瀏覽網盤內容，挑一張圖/一個影片當桌布</string>
+    <string name="online_netdisk_delete_confirm">只會刪除來源設定，已加入分組的桌布不受影響。</string>
+    <string name="online_netdisk_delete_title">刪除這個來源？</string>
+    <string name="online_netdisk_save_failed">儲存失敗，請重試</string>
+    <string name="online_netdisk_invalid_url">位址格式不對：WebDAV 用 http(s):\/\/，SMB 用 smb:\/\/主機\/共享名</string>
     <string name="online_browse_loading">正在讀取目錄…</string>
     <string name="online_browse_empty">這個目錄裡沒有可用的圖片或影片</string>
     <string name="online_browse_error">讀取失敗：%1$s</string>
@@ -688,7 +747,7 @@
     <string name="online_viewer_downloading">正在下載，準備設為桌布…</string>
     <string name="online_viewer_buffering">緩衝中…</string>
     <string name="online_viewer_play_failed">播放失敗：%1$s</string>
-    <string name="online_browse_search">搜尋本目錄…</string>
+    <string name="online_browse_search">搜尋本資料夾及子資料夾…</string>
     <string name="online_browse_load_more">載入更多（還有 %1$d 項）</string>
     <string name="online_browse_no_match">目前目錄沒有符合「%1$s」的內容</string>
     <string name="online_browse_search_deep">在子目錄中搜尋</string>
@@ -710,11 +769,55 @@
     <string name="online_group_create">新增分組…</string>
     <string name="online_group_name">分組名稱</string>
     <string name="online_group_progress">%1$s / %2$s（%3$d%%）</string>
-    <string name="settings_webdav_download_dir">網盤下載位置</string>
-    <string name="settings_webdav_download_dir_default">應用程式私有目錄（預設）</string>
-    <string name="settings_webdav_download_dir_reset">恢復預設目錄</string>
+    <string name="settings_current_dir">目前資料夾</string>
     <string name="online_viewer_add_to_group_count">加入分組（%1$d）</string>
     <string name="online_browse_added_count">已加入 %1$d 項</string>
     <string name="online_browse_added_partial">已加入 %1$d 項，%2$d 項失敗</string>
+    <string name="video_fullscreen">全螢幕</string>
+    <string name="video_exit_fullscreen">結束全螢幕</string>
+    <string name="rss_blocked_no_group">目標群組不存在，請先選擇或新增一個群組</string>
+    <string name="online_error_credential_lost">儲存的密碼已失效（清除應用程式資料或換機後常見），請重新輸入密碼</string>
+    <string name="online_browse_folder_count">%1$d 個資料夾</string>
+    <string name="online_browse_file_count">%1$d 個檔案</string>
+    <string name="online_browse_empty_short">空資料夾</string>
+    <string name="online_browse_archive_unsupported">這個壓縮檔格式暫不支援（目前支援 zip / cbz）</string>
+    <string name="online_browse_archive_encrypted">壓縮檔已加密，暫不支援</string>
+    <string name="online_browse_archive_no_media">壓縮檔裡沒有可顯示的圖片或影片（可能是分卷包或不支援的格式）</string>
+    <string name="online_browse_archive_open_first">壓縮檔要先點進去，勾選裡面的圖片或影片</string>
+    <string name="online_browse_more">更多</string>
+    <string name="online_browse_select_all">全選</string>
+    <string name="online_browse_select_none">取消全選</string>
+    <string name="online_browse_view_switch">切換檢視</string>
+    <string name="online_browse_view_list">清單</string>
+    <string name="online_browse_view_grid">格狀</string>
+    <string name="sort_direction">排序方向</string>
+    <string name="online_browse_retry">重試</string>
+    <string name="online_browse_refresh_failed">重新整理失敗：檢查網路或該資料夾是否還在</string>
+    <string name="online_browse_show_hidden">顯示隱藏項目</string>
+    <string name="online_netdisk_show_password">顯示密碼</string>
+    <string name="online_netdisk_hide_password">隱藏密碼</string>
+    <string name="online_netdisk_password_unreadable">無法讀取已儲存的密碼（換機或清除過資料），請重新輸入</string>
+    <string name="online_browse_search_indexing">正在建立索引 %1$d/%2$d 個資料夾…</string>
+    <string name="online_browse_search_results_count">找到 %1$d 項</string>
+    <string name="online_browse_search_empty">沒有找到符合的內容</string>
+    <string name="a11y_service_label">桌布切換 · 前景識別</string>
+    <string name="a11y_service_desc">只讀取「目前哪個應用程式在前景」（不讀取螢幕內容），用來讓懸浮按鈕在桌面顯示、在其他應用程式裡收起。用於 Scene、HyperIsland、KernelSU 等系統級工具。</string>
+    <string name="settings_blur">模糊</string>
+    <string name="settings_blur_hint">柔化圖片桌布（影片不受影響；開啟後超解析度讓位給銳化）</string>
+    <string name="settings_blur_strength">模糊強度</string>
+    <string name="rss_edit_type_api">圖片 API</string>
+    <string name="rss_edit_url_api">介面位址</string>
+    <string name="rss_edit_url_api_hint">每行一個介面，例如 https://t.alcy.cc/json?mp=4；以 # 開頭的行會被忽略</string>
+    <string name="rss_edit_api_categories">分類（勾選要抓的分類）</string>
+    <string name="rss_api_category_all">全部 %1$d</string>
+    <string name="rss_api_video_item">影片</string>
+    <string name="rss_edit_limits">抓取限制（留空 = 預設）</string>
+    <string name="rss_edit_max_per_fetch">每輪抓取上限</string>
+    <string name="rss_edit_max_per_fetch_hint">一次重新整理最多收錄多少條；圖片 API 預設 32</string>
+    <string name="rss_edit_keep_count">保留條數</string>
+    <string name="rss_edit_keep_count_hint">每個來源最多保留多少條，超出丟棄最舊的；不可小於每輪上限</string>
+    <string name="rss_edit_cooldown_minutes">自動重新整理間隔（分鐘）</string>
+    <string name="rss_edit_cooldown_hint">進入清單時自動重新整理的最小間隔；0 表示不限制</string>
+    <string name="rss_edit_limit_none">不限制</string>
 </resources>
 

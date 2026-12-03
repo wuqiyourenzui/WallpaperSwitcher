@@ -48,6 +48,14 @@
     <string name="button_color_white">Blanco</string>
     <string name="button_color_black">Negro</string>
     <string name="settings_switch_mode">Modo de cambio</string>
+
+
+
+
+    <string name="settings_recent_no_repeat_off">Desactivado</string>
+    <string name="settings_recent_no_repeat_value">Últimas %1$d</string>
+    <string name="settings_recent_no_repeat_hint">Solo en modo aleatorio: evita las imágenes mostradas hace poco (barajado y orden ya evitan repetir)</string>
+    <string name="settings_recent_no_repeat">Evitar las últimas N</string>
     <string name="switch_mode_random">Aleatorio</string>
     <string name="switch_mode_sequential">En orden</string>
     <string name="switch_mode_shuffle">Barajar</string>
@@ -83,6 +91,13 @@
     <string name="settings_usage_access_hint">Toca para conceder «Acceso de uso»</string>
     <string name="settings_video_sound">Sonido del fondo de vídeo</string>
     <string name="settings_video_sound_hint">Sonido solo cuando se ve Inicio</string>
+    <string name="settings_video_sound_volume">Volumen del fondo</string>
+    <string name="settings_video_sound_volume_hint">0–100 %: multiplicador del volumen multimedia del sistema (nunca más alto)</string>
+    <string name="settings_video_sound_independent">Volumen independiente</string>
+    <string name="settings_video_sound_independent_hint">Usa el flujo de volumen de alarma: las teclas de volumen multimedia y otras apps ya no afectan al fondo; el límite es el volumen de alarma del sistema; con auriculares conectados se usan los auriculares</string>
+    <string name="settings_video_sound_alarm_volume">Volumen de alarma %1$d/%2$d</string>
+    <string name="settings_video_sound_alarm_open">Abrir ajustes de sonido del sistema</string>
+    <string name="settings_video_sound_alarm_restore">Una versión anterior pudo dejar el volumen de alarma al máximo · volver a %1$d</string>
     <string name="settings_lock_timer">Cambio por temporizador en bloqueo</string>
     <string name="settings_lock_timer_hint">Cambia solo el fondo de bloqueo con el intervalo de abajo</string>
     <string name="settings_lock_interval">Intervalo del fondo de bloqueo</string>
@@ -92,6 +107,12 @@
     <string name="settings_button_alpha">Transparencia</string>
     <string name="settings_button_alpha_hint" formatted="false">Cuanto menor sea el valor, más transparente (predeterminado 10%)</string>
     <string name="settings_button_color">Color del botón</string>
+    <string name="settings_button_size">Tamaño del botón</string>
+    <string name="settings_button_size_hint" formatted="false">Arrastra para ajustar, se aplica al soltar (48dp por defecto)</string>
+    <string name="settings_button_gesture">Gestos</string>
+    <string name="settings_button_gesture_hint" formatted="false">Un toque = siguiente · doble toque rápido = anterior</string>
+    <string name="floating_previous_ok">Has vuelto al fondo anterior</string>
+    <string name="floating_previous_none">Aún no hay un fondo anterior</string>
     <string name="button_color_custom">Personalizado</string>
     <string name="settings_button_text">Texto del botón</string>
     <string name="settings_button_text_custom">Texto personalizado</string>
@@ -106,6 +127,9 @@
     <string name="settings_theme_color">Color del tema</string>
     <string name="theme_color_system">Seguir al sistema</string>
     <string name="settings_section_logs">Registro de ejecución</string>
+    <string name="settings_section_wallpaper">Fondo y cambio</string>
+    <string name="settings_section_media">Medios y almacenamiento</string>
+    <string name="settings_section_app">App y apariencia</string>
     <string name="settings_export_logs">Exportar el registro</string>
     <string name="settings_export_logs_hint">Datos del dispositivo, ajustes y registros para diagnosticar</string>
     <string name="action_exporting">Exportando…</string>
@@ -121,11 +145,15 @@
     <string name="settings_section_power">Consumo de batería</string>
     <string name="settings_power_hint">Usa corrutinas, así que el consumo es mínimo.</string>
     <string name="settings_section_about">Acerca de</string>
-    <string name="about_version">Cambiar fondo v1.1</string>
+    <string name="about_version">Cambiar fondo %1$s</string>
     <string name="about_desc">Herramienta ligera para cambiar el fondo automáticamente, con grupos y varios modos de cambio.</string>
     <string name="settings_auto_scan_interval">Intervalo de escaneo automático</string>
     <string name="settings_auto_scan_interval_hint">Como mínimo cada ~15 min, según el sistema</string>
     <string name="action_cancel">Cancelar</string>
+    <string name="online_archive_need_password">Este archivo está cifrado: hace falta una contraseña</string>
+    <string name="online_archive_wrong_password">Contraseña incorrecta, inténtalo de nuevo</string>
+    <string name="online_archive_verifying">Comprobando…</string>
+    <string name="online_archive_password_label">Contraseña del archivo</string>
     <string name="action_ok">Aceptar</string>
     <string name="interval_custom">Tiempo personalizado</string>
     <string name="interval_seconds_label">Segundos</string>
@@ -227,6 +255,13 @@
     <string name="sort_media_first">Más elementos</string>
     <string name="sort_name">Por nombre</string>
     <string name="sort_time">Por fecha</string>
+    <string name="sort_desc">Desc</string>
+    <string name="sort_asc">Asc</string>
+    <string name="sort_by_size">Tamaño</string>
+    <string name="sort_by_name">Nombre</string>
+    <string name="sort_default">Predeterminado</string>
+    <string name="sort_by_time">Tiempo</string>
+    <string name="sort_by_created">Creación</string>
     <string name="state_scanning_folders">Escaneando carpetas...</string>
     <string name="folder_empty_scan">No se han encontrado carpetas con fotos o vídeos</string>
     <string name="folder_empty_filter">No hay carpetas que coincidan</string>
@@ -372,6 +407,16 @@
     <string name="group_days_weekdays">Días laborables</string>
     <!-- Tipo de medios por grupo -->
     <string name="group_media_label">Medios</string>
+
+
+
+
+    <string name="group_sort_label">Orden</string>
+    <string name="group_sort_newest">Más recientes primero</string>
+    <string name="group_sort_oldest">Más antiguos primero</string>
+    <string name="group_sort_video_first">Vídeos primero</string>
+    <string name="group_sort_image_first">Imágenes primero</string>
+    <string name="group_sort_hint">Solo cambia el orden dentro de este grupo (el modo secuencial va por fecha)</string>
     <string name="group_media_both">Imágenes y vídeos</string>
     <string name="group_media_image">Solo imágenes</string>
     <string name="group_media_video">Solo vídeos</string>
@@ -388,6 +433,9 @@
     <string name="settings_video_play_to_end_repeats">Reproducciones</string>
     <string name="settings_video_play_to_end_repeats_hint">Cambiar tras reproducir el clip este número de veces (independiente del cambio por temporizador); los cambios manuales siguen siendo inmediatos</string>
     <string name="settings_video_play_to_end_repeats_value">%1$d×</string>
+
+    <string name="settings_video_play_to_end_only_video">Solo vídeos</string>
+    <string name="settings_video_play_to_end_only_video_hint">Tras cada vídeo cambia solo a otro vídeo/GIF (nunca a una imagen); si no hay, sigue el actual</string>
     <string name="settings_video_play_to_end_repeats_input">Reproducciones (entero positivo)</string>
     <string name="settings_video_loop">Repetir vídeo</string>
     <string name="settings_video_loop_hint">Repite el vídeo de fondo; desactivado se reproduce una vez y queda el último fotograma</string>
@@ -412,6 +460,7 @@
     <string name="title_subscriptions">Suscripciones</string>
     <string name="nav_subscriptions">Suscripciones</string>
     <string name="rss_empty">Aún no hay suscripciones. Pulsa el botón de abajo o importa tus fuentes de 阅读 (Legado).</string>
+    <string name="rss_empty_hint">Añade una fuente RSS o web para reunir sus imágenes y vídeos en grupos</string>
     <string name="rss_add">Añadir suscripción</string>
     <string name="rss_import_legado">Importar fuentes de 阅读 (Legado)</string>
     <string name="rss_delete_title">Eliminar suscripción</string>
@@ -431,10 +480,10 @@
     <string name="rss_edit_all_fields_hint">Igual que el JSON de 阅读: vaciar un valor elimina el campo; guarda para aplicar.</string>
     <string name="rss_edit_field_key">Nombre del campo</string>
     <string name="rss_edit_add_field">Añadir campo</string>
-    <string name="settings_rss_download_dir">Carpeta de descargas de suscripciones</string>
+    <string name="settings_rss_download_dir">Carpeta de descargas (suscripciones + WebDAV)</string>
     <string name="settings_rss_download_dir_default">Carpeta privada de la app (predeterminada, oculta en la galería)</string>
     <string name="settings_rss_download_dir_reset">Restaurar predeterminada</string>
-    <string name="settings_rss_download_dir_saved">Carpeta cambiada: las nuevas importaciones irán allí</string>
+    <string name="settings_rss_download_dir_saved">Carpeta cambiada: los nuevos archivos de suscripciones y WebDAV irán aquí</string>
     <string name="settings_rss_download_dir_reset_done">De vuelta a la carpeta privada</string>
     <string name="rss_article">Artículo</string>
     <string name="rss_open_in_browser">Abrir en el navegador</string>
@@ -658,11 +707,17 @@
     <string name="pick_archive">Archivo</string>
     <string name="rss_use_this_video">Usar este vídeo</string>
     <string name="online_netdisk_section">Unidades de red</string>
+    <string name="online_netdisk_group_display">Visualización</string>
+    <string name="online_netdisk_group_account">Cuenta</string>
+    <string name="online_netdisk_group_connection">Conexión</string>
     <string name="online_netdisk_add">Añadir unidad (WebDAV)</string>
     <string name="online_netdisk_none">Todavía no hay ninguna unidad añadida</string>
+    <string name="online_netdisk_empty_hint">Añade una dirección WebDAV (NAS, nube…) para usar sus archivos como fondo</string>
     <string name="online_netdisk_edit_title">Editar unidad de red</string>
     <string name="online_netdisk_name">Nombre (opcional)</string>
-    <string name="online_netdisk_url_webdav">URL, p. ej. http://192.168.1.10:5244/dav</string>
+    <string name="online_netdisk_url_webdav">URL, p. ej. http:\/\/192.168.1.10:5244\/dav o smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_url_hint">http:\/\/192.168.1.10:5244\/dav o smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_address">Dirección</string>
     <string name="online_netdisk_path">Carpeta, p. ej. /fondos</string>
     <string name="online_netdisk_user">Usuario</string>
     <string name="online_netdisk_password">Contraseña (vacío = sin cambios)</string>
@@ -673,6 +728,10 @@
     <string name="online_netdisk_testing">Probando…</string>
     <string name="online_netdisk_test_fail">Fallo de conexión: %1$s</string>
     <string name="online_netdisk_browse_hint">Toca para explorar la unidad y elegir una imagen o vídeo</string>
+    <string name="online_netdisk_delete_confirm">Solo se elimina la configuración; las imágenes ya añadidas a grupos se conservan.</string>
+    <string name="online_netdisk_delete_title">¿Eliminar esta fuente?</string>
+    <string name="online_netdisk_save_failed">No se pudo guardar, inténtalo de nuevo</string>
+    <string name="online_netdisk_invalid_url">Dirección no válida: http(s):\/\/ para WebDAV, smb:\/\/host\/share para SMB</string>
     <string name="online_browse_loading">Cargando carpeta…</string>
     <string name="online_browse_empty">No hay imágenes ni vídeos usables aquí</string>
     <string name="online_browse_error">Error al leer: %1$s</string>
@@ -690,7 +749,7 @@
     <string name="online_viewer_downloading">Descargando para aplicar como fondo…</string>
     <string name="online_viewer_buffering">Almacenando en búfer…</string>
     <string name="online_viewer_play_failed">Fallo de reproducción: %1$s</string>
-    <string name="online_browse_search">Buscar en esta carpeta…</string>
+    <string name="online_browse_search">Buscar en esta carpeta y subcarpetas…</string>
     <string name="online_browse_load_more">Cargar más (quedan %1$d)</string>
     <string name="online_browse_no_match">Aquí no hay nada que coincida con «%1$s»</string>
     <string name="online_browse_search_deep">Buscar en subcarpetas</string>
@@ -714,11 +773,55 @@
     <string name="online_group_create">Nuevo grupo…</string>
     <string name="online_group_name">Nombre del grupo</string>
     <string name="online_group_progress">%1$s / %2$s (%3$d%%)</string>
-    <string name="settings_webdav_download_dir">Carpeta de descargas WebDAV</string>
-    <string name="settings_webdav_download_dir_default">Carpeta privada (predeterminada)</string>
-    <string name="settings_webdav_download_dir_reset">Restaurar predeterminada</string>
+    <string name="settings_current_dir">Carpeta actual</string>
     <string name="online_viewer_add_to_group_count">Añadir a grupo (%1$d)</string>
     <string name="online_browse_added_count">%1$d elemento(s) añadido(s)</string>
     <string name="online_browse_added_partial">Añadidos %1$d, fallaron %2$d</string>
+    <string name="video_fullscreen">Pantalla completa</string>
+    <string name="video_exit_fullscreen">Salir de pantalla completa</string>
+    <string name="rss_blocked_no_group">El grupo de destino ya no existe: elige o crea uno primero</string>
+    <string name="online_error_credential_lost">La contraseña guardada ya no se puede leer (habitual tras borrar los datos de la app o cambiar de teléfono). Vuelve a introducirla.</string>
+    <string name="online_browse_folder_count">%1$d carpetas</string>
+    <string name="online_browse_file_count">%1$d archivos</string>
+    <string name="online_browse_empty_short">Carpeta vacía</string>
+    <string name="online_browse_archive_unsupported">Este formato de archivo aún no es compatible (por ahora zip / cbz)</string>
+    <string name="online_browse_archive_encrypted">Este archivo está cifrado y aún no es compatible</string>
+    <string name="online_browse_archive_no_media">No hay imágenes ni vídeos que mostrar en este archivo (¿multivolumen o formato no compatible?)</string>
+    <string name="online_browse_archive_open_first">Abre primero el archivo y luego selecciona imágenes o vídeos</string>
+    <string name="online_browse_more">Más</string>
+    <string name="online_browse_select_all">Seleccionar todo</string>
+    <string name="online_browse_select_none">Anular selección</string>
+    <string name="online_browse_view_switch">Cambiar vista</string>
+    <string name="online_browse_view_list">Lista</string>
+    <string name="online_browse_view_grid">Cuadrícula</string>
+    <string name="sort_direction">Dirección</string>
+    <string name="online_browse_retry">Reintentar</string>
+    <string name="online_browse_refresh_failed">Error al actualizar: revisa la red o si la carpeta sigue existiendo</string>
+    <string name="online_browse_show_hidden">Mostrar elementos ocultos</string>
+    <string name="online_netdisk_show_password">Mostrar contraseña</string>
+    <string name="online_netdisk_hide_password">Ocultar contraseña</string>
+    <string name="online_netdisk_password_unreadable">No se puede leer la contraseña guardada (cambio de dispositivo o datos borrados). Vuelve a introducirla</string>
+    <string name="online_browse_search_indexing">Indexando %1$d/%2$d carpetas…</string>
+    <string name="online_browse_search_results_count">%1$d resultado(s)</string>
+    <string name="online_browse_search_empty">Sin coincidencias</string>
+    <string name="a11y_service_label">Cambio de fondo · Primer plano</string>
+    <string name="a11y_service_desc">Solo lee qué app está en primer plano (nunca el contenido de la pantalla) para mostrar el botón flotante en el escritorio y ocultarlo en otras apps. Necesario para herramientas del sistema como Scene, HyperIsland y KernelSU.</string>
+    <string name="settings_blur">Desenfoque</string>
+    <string name="settings_blur_hint">Suaviza los fondos de imagen (los vídeos no se ven afectados; la superresolución cede ante el enfoque mientras está activo)</string>
+    <string name="settings_blur_strength">Intensidad del desenfoque</string>
+    <string name="rss_edit_type_api">API de imágenes</string>
+    <string name="rss_edit_url_api">Punto de acceso</string>
+    <string name="rss_edit_url_api_hint">Un punto de acceso por línea, p. ej. https://t.alcy.cc/json?mp=4; las líneas que empiezan por # se ignoran</string>
+    <string name="rss_edit_api_categories">Categorías</string>
+    <string name="rss_api_category_all">Todas %1$d</string>
+    <string name="rss_api_video_item">Vídeo</string>
+    <string name="rss_edit_limits">Límites (vacío = predeterminado)</string>
+    <string name="rss_edit_max_per_fetch">Elementos por descarga</string>
+    <string name="rss_edit_max_per_fetch_hint">Máximo guardado por actualización; la API de imágenes usa 32</string>
+    <string name="rss_edit_keep_count">Elementos conservados</string>
+    <string name="rss_edit_keep_count_hint">Máximo por fuente, se descartan los más antiguos; nunca menos que el límite por descarga</string>
+    <string name="rss_edit_cooldown_minutes">Intervalo de actualización (minutos)</string>
+    <string name="rss_edit_cooldown_hint">Mínimo entre actualizaciones automáticas al abrir la lista; 0 = sin límite</string>
+    <string name="rss_edit_limit_none">Sin límite</string>
 </resources>
 

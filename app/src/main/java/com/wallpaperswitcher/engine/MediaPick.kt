@@ -6,6 +6,7 @@ import com.wallpaperswitcher.data.WallpaperImage
 import com.wallpaperswitcher.data.WallpaperImageDao
 import com.wallpaperswitcher.data.WallpaperGroup
 import com.wallpaperswitcher.data.AppDatabase
+import com.wallpaperswitcher.data.getLong
 
 /**
  * Media selection shared by the two switch paths (the live wallpaper engine and
@@ -360,6 +361,84 @@ internal object MediaPick {
      */
     private val poolCache = HashMap<String, CachedPool>(CACHE_SLOTS)
 
+    /**
+     * 「视频播完再切 + 只切视频」用：在所有启用分组的**动图**里挑一张，排除当前这部 [lastId]。
+     *
+     * 刻意不走随机/顺序/洗牌的常规选片：那个池里混着图片，用户要求"只换视频"时
+     * 会把图片切上来、视频轮换就断了。这里只保证"下一次还是动图"；
+     * 没有任何动图时返回 null（调用方让当前视频继续放）。
+     */
+    suspend fun nextMotion(
+        db: AppDatabase,
+        slot: String,
+        lastId: Long,
+    ): WallpaperImage? {
+        val groups = try {
+            eligibleGroups(db, slot)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (groups.isEmpty()) return null
+        val rows = poolFor(
+            db.wallpaperImageDao(),
+            db.groupPickDao(),
+            slot,
+            groups,
+            favoriteWeight = 1,
+            mediaFilterOverride = GroupRules.MEDIA_VIDEO,
+        )
+        if (rows.isEmpty()) return null
+        val pickSeq = try {
+            db.settingsDao().getLong(com.wallpaperswitcher.data.SettingsKeys.PICK_SEQ)
+        } catch (_: Exception) {
+            0L
+        }
+        // 洗牌式去重：用与 SHUFFLE 模式同一套牌堆（shuffle_shown, groupId=0 = 整屏）。
+        // 只用 randomFromPool 的话，几段视频轮着抽很快就会重复同一部
+        // （用户反馈：只切视频 + 洗牌模式会出现重复）。
+        // 单独一套牌堆（slot 后缀 #motion）：与 SHUFFLE 模式的整屏牌堆互不消耗。
+        // 否则"只切视频"会把洗牌模式的牌提前吃掉，洗牌看起来会漏片/提前重来。
+        val deckSlot = slot + "#motion"
+        val dao = db.shuffleDao()
+        val shownIds = try {
+            dao.getShownIds(deckSlot).toMutableList()
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+        if (SwitchPicking.shouldResetShuffleDeck(shownIds.size, rows.size)) {
+            shownIds.clear()
+            try { dao.clearSlot(deckSlot) } catch (_: Exception) {}
+        }
+        var candidate = shuffleUnseenFromPool(
+            imageDao = db.wallpaperImageDao(),
+            poolRows = rows,
+            favoriteIds = emptySet(),
+            shownIds = shownIds,
+            excludeId = lastId,
+            pickSeq = pickSeq,
+            favoriteWeight = 1,
+        )
+        if (candidate == null) {
+            // 这一轮的动图都放过了（或只剩屏幕上这部）：重新开一轮。
+            shownIds.clear()
+            try { dao.clearSlot(deckSlot) } catch (_: Exception) {}
+            candidate = randomFromPool(db.wallpaperImageDao(), rows, lastId, pickSeq)
+        }
+        if (candidate != null) {
+            try {
+                dao.insertShown(
+                    listOf(
+                        com.wallpaperswitcher.data.ShuffleShown(
+                            slot = deckSlot, mediaId = candidate.id
+                        )
+                    )
+                )
+            } catch (_: Exception) {
+            }
+        }
+        return candidate ?: db.wallpaperImageDao().getImageById(rows.first().id)
+    }
+
     suspend fun poolFor(
         imageDao: WallpaperImageDao,
         pickDao: GroupPickDao,
@@ -369,9 +448,16 @@ internal object MediaPick {
         knownCount: Int = -1,
         /** 远程图片（订阅/WebDAV 按需加载）是否允许进锁屏；默认不允许。 */
         remoteLockOnLockScreen: Boolean = false,
+        /**
+         * 覆盖每个分组自己的素材筛选（[WallpaperGroup.filterMode]）。
+         *
+         * 只给「视频播完再切 + 只切视频」用：那次挑片必须只落在动图上，
+         * 不管分组自己是不是"两者"。null = 沿用分组设置（默认，行为不变）。
+         */
+        mediaFilterOverride: String? = null,
     ): List<MediaWeight> {
         val groupsKey = groups.joinToString(",") { group ->
-            "${group.id}:${GroupRules.mediaFilter(group)}"
+            "${group.id}:${mediaFilterOverride ?: GroupRules.mediaFilter(group)}"
         }
         val count = if (knownCount >= 0) knownCount else imageDao.countByEnabledGroups(slot)
         synchronized(cacheLock) {
@@ -387,7 +473,8 @@ internal object MediaPick {
         for (group in groups) {
             try {
                 rows += pickDao.weightsInGroup(
-                    slot, group.id, GroupRules.mediaFilter(group), favoriteWeight,
+                    slot, group.id, mediaFilterOverride ?: GroupRules.mediaFilter(group),
+                    favoriteWeight,
                     excludeRemote = if (slot == "LOCK" && !remoteLockOnLockScreen) 1 else 0,
                 )
             } catch (_: Exception) {

@@ -1,5 +1,6 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiButton
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -85,6 +86,7 @@ fun ButtonAppearanceScreen(
     val state by viewModel.settingsUiState.collectAsStateWithLifecycle()
     val floatingButtonColor = state.floatingButtonColor
     val floatingButtonAlpha = state.floatingButtonAlpha
+    val floatingButtonSize = state.floatingButtonSize
     val floatingButtonText = state.floatingButtonText
     val floatingButtonImageUri = state.floatingButtonImageUri
     var showButtonColorDialog by remember { mutableStateOf(false) }
@@ -153,6 +155,63 @@ fun ButtonAppearanceScreen(
                         onValueChangeFinished = { alphaDragging = false },
                         valueRange = SettingsKeys.FLOATING_BUTTON_ALPHA_MIN.toFloat()..100f,
                         modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                Divider(modifier = Modifier.padding(horizontal = 16.dp))
+
+                // 按钮大小：拖动即时生效（写库后 Flow 回流 → 控制器 applyAppearance）。
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Outlined.AspectRatio,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                stringResource(R.string.settings_button_size),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Text(
+                                stringResource(R.string.settings_button_size_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            "${floatingButtonSize}dp",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = LocalAccentColor.current
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    var sliderSize by remember { mutableFloatStateOf(floatingButtonSize.toFloat()) }
+                    var sizeDragging by remember { mutableStateOf(false) }
+                    LaunchedEffect(floatingButtonSize) {
+                        if (!sizeDragging) sliderSize = floatingButtonSize.toFloat()
+                    }
+                    Slider(
+                        value = sliderSize,
+                        onValueChange = {
+                            sizeDragging = true
+                            sliderSize = it
+                            viewModel.setFloatingButtonSize(it.toInt())
+                        },
+                        onValueChangeFinished = { sizeDragging = false },
+                        valueRange = SettingsKeys.FLOATING_BUTTON_SIZE_MIN.toFloat()..
+                            SettingsKeys.FLOATING_BUTTON_SIZE_MAX.toFloat(),
+                        steps = (SettingsKeys.FLOATING_BUTTON_SIZE_MAX -
+                            SettingsKeys.FLOATING_BUTTON_SIZE_MIN) / 4 - 1,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        stringResource(R.string.settings_button_gesture_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
                     )
                 }
 
@@ -345,11 +404,15 @@ fun ButtonAppearanceScreen(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            onClick = { floatingImagePicker.launch(arrayOf("image/*")) }
-                        ) {
-                            Text(if (floatingButtonImageUri.isEmpty()) stringResource(R.string.action_choose_image) else stringResource(R.string.action_replace_image))
-                        }
+                        HiButton(
+                            text = if (floatingButtonImageUri.isEmpty()) {
+                                stringResource(R.string.action_choose_image)
+                            } else {
+                                stringResource(R.string.action_replace_image)
+                            },
+                            onClick = { floatingImagePicker.launch(arrayOf("image/*")) },
+                            cornerRadius = 14.dp,
+                        )
                         if (floatingButtonImageUri.isNotEmpty()) {
                             Spacer(modifier = Modifier.width(8.dp))
                             TextButton(onClick = { viewModel.setFloatingButtonImageUri(null) }) {

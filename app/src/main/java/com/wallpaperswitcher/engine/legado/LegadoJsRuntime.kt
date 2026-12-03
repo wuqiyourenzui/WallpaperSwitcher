@@ -54,6 +54,12 @@ internal object LegadoJsRuntime {
     /** Wall-clock deadline of the evaluation on THIS thread. */
     private val deadline = ThreadLocal<Long>()
 
+    /** 本次求值已经退还掉的毫秒数（见 [refundTimeout]）。 */
+    private val refunded = ThreadLocal<Long>()
+
+    /** 单次网络调用最多退还多少预算。 */
+    private const val MAX_SINGLE_REFUND_MS = 5_000L
+
     init {
         // Idempotent-ish: ContextFactory.initGlobal throws when a global factory
         // was already installed, which is exactly the "someone ran first" case we
@@ -82,6 +88,9 @@ internal object LegadoJsRuntime {
         clearStrayInterrupt()
         val context = TimedContextFactory.enterContext()
         deadline.set(System.currentTimeMillis() + timeoutMs)
+        refunded.set(0L)
+        // 每次求值有独立的 java.ajax 请求预算（见 AjaxCircuit）。
+        AjaxCircuit.beginEvaluation()
         context.setInstructionObserverThreshold(INSTRUCTION_CHECK)
         return context
     }
@@ -101,7 +110,15 @@ internal object LegadoJsRuntime {
     fun refundTimeout(ms: Long) {
         if (ms <= 0L) return
         val current = deadline.get() ?: return
-        deadline.set(current + ms)
+        // 退款必须封顶，否则「循环发请求」的规则永远碰不到 deadline：
+        // 单次最多 MAX_SINGLE_REFUND_MS，一次求值累计最多 timeoutMs。
+        val used = refunded.get() ?: 0L
+        val room = timeoutMs - used
+        if (room <= 0L) return
+        val grant = ms.coerceAtMost(room).coerceAtMost(MAX_SINGLE_REFUND_MS)
+        if (grant <= 0L) return
+        refunded.set(used + grant)
+        deadline.set(current + grant)
     }
 
     /**

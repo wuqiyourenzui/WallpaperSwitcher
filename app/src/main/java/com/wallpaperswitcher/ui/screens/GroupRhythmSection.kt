@@ -1,5 +1,7 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiChip
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.scrollBy
@@ -13,6 +15,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Collections
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Sort
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,9 +46,12 @@ fun GroupRhythmSection(
     /** 时段 + 星期一次保存（两次写入会互相覆盖，见 GroupController）。 */
     onWindowSave: (Int, Int, Int) -> Unit,
     onMediaChange: (String) -> Unit,
+    /** 组内顺序方向："" = 添加顺序，[GroupRules.SORT_NEWEST] = 新的在前。 */
+    onSortChange: (String) -> Unit,
 ) {
     var showWindow by remember { mutableStateOf(false) }
     var showMedia by remember { mutableStateOf(false) }
+    var showSort by remember { mutableStateOf(false) }
 
     val windowText = if (group.activeFromMinute !in 0..1439 ||
         group.activeToMinute !in 0..1439
@@ -75,6 +81,12 @@ fun GroupRhythmSection(
         GroupRules.MEDIA_VIDEO -> stringResource(R.string.group_media_video)
         else -> stringResource(R.string.group_media_both)
     }
+    val sortText = when (GroupRules.normalizeSort(group.sortOrder)) {
+        GroupRules.SORT_OLDEST -> stringResource(R.string.group_sort_oldest)
+        GroupRules.SORT_VIDEO_FIRST -> stringResource(R.string.group_sort_video_first)
+        GroupRules.SORT_IMAGE_FIRST -> stringResource(R.string.group_sort_image_first)
+        else -> stringResource(R.string.group_sort_newest)
+    }
 
     FlowRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -82,36 +94,27 @@ fun GroupRhythmSection(
     ) {
         // 分组自己的"间隔"芯片已下线：切换节奏统一由「设置 → 定时切换」调度
         // （每个分组仍然有自己的时段/星期/素材类型/主题这些规则）。
-        AssistChip(
+        HiChip(
+            selected = false,
+            icon = Icons.Outlined.Schedule,
+            label = stringResource(R.string.group_window_label) + ": " + windowText +
+                " · " + daysText,
             onClick = { showWindow = true },
-            label = {
-                Text(
-                    stringResource(R.string.group_window_label) + ": " + windowText +
-                        " · " + daysText,
-                    style = MaterialTheme.typography.labelMedium
-                )
-            },
-            leadingIcon = {
-                Icon(Icons.Outlined.Schedule, contentDescription = null, Modifier.size(16.dp))
-            },
-            modifier = Modifier.height(30.dp)
+            modifier = Modifier.height(30.dp),
         )
-        AssistChip(
+        HiChip(
+            selected = false,
+            icon = Icons.Outlined.Sort,
+            label = stringResource(R.string.group_sort_label) + ": " + sortText,
+            onClick = { showSort = true },
+            modifier = Modifier.height(30.dp),
+        )
+        HiChip(
+            selected = false,
+            icon = Icons.Outlined.Collections,
+            label = stringResource(R.string.group_media_label) + ": " + mediaText,
             onClick = { showMedia = true },
-            label = {
-                Text(
-                    stringResource(R.string.group_media_label) + ": " + mediaText,
-                    style = MaterialTheme.typography.labelMedium
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    Icons.Outlined.Collections,
-                    contentDescription = null,
-                    Modifier.size(16.dp)
-                )
-            },
-            modifier = Modifier.height(30.dp)
+            modifier = Modifier.height(30.dp),
         )
     }
 
@@ -127,6 +130,16 @@ fun GroupRhythmSection(
             }
         )
     }
+    if (showSort) {
+        GroupSortDialog(
+            current = GroupRules.normalizeSort(group.sortOrder),
+            onDismiss = { showSort = false },
+            onSelect = {
+                showSort = false
+                onSortChange(it)
+            }
+        )
+    }
     if (showMedia) {
         GroupMediaDialog(
             current = GroupRules.mediaFilter(group),
@@ -137,6 +150,49 @@ fun GroupRhythmSection(
             }
         )
     }
+}
+
+/** 分组排序: 时间倒序 / 时间顺序 / 视频在前 / 图片在前（影响分组网格的排列）。 */
+@Composable
+fun GroupSortDialog(
+    current: String,
+    onDismiss: () -> Unit,
+    onSelect: (String) -> Unit
+) {
+    val options = listOf(
+        GroupRules.SORT_NEWEST to stringResource(R.string.group_sort_newest),
+        GroupRules.SORT_OLDEST to stringResource(R.string.group_sort_oldest),
+        GroupRules.SORT_VIDEO_FIRST to stringResource(R.string.group_sort_video_first),
+        GroupRules.SORT_IMAGE_FIRST to stringResource(R.string.group_sort_image_first)
+    )
+    HiAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.group_sort_label)) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    stringResource(R.string.group_sort_hint),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                options.forEach { (value, label) ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelect(value) }
+                            .padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(selected = value == current, onClick = { onSelect(value) })
+                        Text(label)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        }
+    )
 }
 
 /** 分组素材类型: 两者 / 仅图片 / 仅视频（GIF 归入视频类动图）。 */
@@ -151,7 +207,7 @@ fun GroupMediaDialog(
         GroupRules.MEDIA_IMAGE to stringResource(R.string.group_media_image),
         GroupRules.MEDIA_VIDEO to stringResource(R.string.group_media_video)
     )
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_media_label)) },
         text = {
@@ -221,7 +277,7 @@ fun GroupWindowDialog(
     }
     val from = if (allDay) -1 else fromPick
     val to = if (allDay) -1 else toPick
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.group_window_label)) },
         text = {
@@ -256,22 +312,17 @@ fun GroupWindowDialog(
                 ) {
                     (0..6).forEach { index ->
                         val on = (days shr index) and 1 == 1
-                        FilterChip(
+                        HiChip(
                             selected = on,
+                            label = weekdayShortLabel(index),
                             onClick = {
                                 val next = if (on) days and (1 shl index).inv()
                                 else days or (1 shl index)
                                 days = next and GroupRules.ALL_DAYS
                             },
-                            label = {
-                                Text(
-                                    weekdayShortLabel(index),
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
-                            },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(32.dp)
+                                .height(32.dp),
                         )
                     }
                 }
@@ -394,7 +445,7 @@ private fun WheelTimeDialog(
     val start = initialMinute.coerceIn(0, 1439)
     var hour by remember { mutableIntStateOf(start / 60) }
     var minute by remember { mutableIntStateOf(start % 60) }
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

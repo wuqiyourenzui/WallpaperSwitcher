@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
 
@@ -14,9 +15,30 @@ android {
         targetSdk = 34
         versionCode = 3
         versionName = "1.2"
+        // 帧耗时诊断（FrameJank）：release 默认关闭；要测帧时用
+        //   sh build.sh assembleRelease -PframeJank=true
+        // 之前它绑的是 BuildConfig.DEBUG，而 BuildConfig.DEBUG 就是 debuggable 标志，
+        // 为让它可用而把整个包设成 debuggable 的代价太大（ART 不做 AOT）。
+        buildConfigField(
+            "boolean",
+            "FRAME_JANK",
+            (project.findProperty("frameJank") as? String ?: "false"),
+        )
+    }
+
+    signingConfigs {
+        create("orig") {
+            storeFile = rootProject.file("tools/wps-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("orig")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -28,13 +50,13 @@ android {
             // installs **over** the debug build on the tablet and keeps updating
             // in place (no uninstall, no data loss). Swap in a real release
             // keystore before handing this APK to anyone else.
-            signingConfig = signingConfigs.getByName("debug")
-            // Kept debuggable on purpose: the runtime log (cache/logs/runtime.log)
-            // and the database stay readable through `adb run-as`, which is how
-            // OEM-specific issues are diagnosed on the tablet. R8 minification,
-            // shrinking and optimization all still apply. Flip to false before
-            // distributing the APK outside this machine.
-            isDebuggable = true
+            signingConfig = signingConfigs.getByName("orig")
+            // 必须是 false。debuggable 的包 ART 只做 verify、不做 AOT（实测 base.odex 只有
+            // 148 KB，主线程 84% 的 CPU 采样落在 libart 解释器里）—— 每一帧 Compose 都在
+            // 解释执行，冷启动 750ms、首帧 400ms 级长帧主要就是这个原因。
+            // 代价：不能再 adb run-as 读私有目录；日志已写外部私有目录
+            // (Android/data/<pkg>/files/framestats.log)，数据库用 root 读即可。
+            isDebuggable = false
         }
     }
 
@@ -49,15 +71,22 @@ android {
 
     buildFeatures {
         compose = true
+        // BuildConfig.DEBUG 用来把 FrameJank（帧耗时诊断）限制在 debug 构建里；
+        // AGP 8 默认关闭这个特性。
+        buildConfig = true
     }
 
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.8"
-    }
 
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        // Compose 1.7 带进来一个原生库（libandroidx.graphics.path.so）。AGP 8.2 只做
+        // 4KB 对齐，而 Android 15+ 会检查"未压缩 .so 是否 16KB 对齐"，不满足就弹
+        // "应用兼容性"警告。改成传统压缩打包：压缩后的库不参与这项检查
+        //（代价只是首次启动解压几百 KB）。
+        jniLibs {
+            useLegacyPackaging = true
         }
     }
 
@@ -80,7 +109,7 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.01.00")
+    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -94,7 +123,6 @@ dependencies {
     // KeyframesSpecConfig.at(...), which only exists in animation-core 1.6.0.
     // A transitive dependency resolving to an older version crashed with
     // NoSuchMethodError as soon as any CircularProgressIndicator was shown.
-    implementation("androidx.compose.animation:animation-core:1.6.0")
     implementation("androidx.activity:activity-compose:1.8.2")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
@@ -116,6 +144,10 @@ dependencies {
     // Android. Already on the classpath transitively through Coil; pinned here
     // because the online sources use it directly.
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Miuix：MIUI/HyperOS 风格的 Compose Multiplatform 组件库。
+    // 0.2.9 是最后一个依赖 Compose 1.7 的版本（compileSdk 34 就够，工具链不用大动）；
+    // 0.3+ 起要 Compose 1.8 / compileSdk 35。
+    implementation("top.yukonga.miuix.kmp:miuix-android:0.2.9")
     // 阅读 (Legado) 订阅源规则引擎: CSS 选择器 / JSONPath / XPath.
     // The rule syntax itself is implemented in this project (engine/legado);
     // these are the underlying parsers the format relies on.
@@ -125,6 +157,14 @@ dependencies {
     // 阅读 JS 规则 (@js: / <js>): Rhino, the engine Legado itself builds on.
     implementation("org.mozilla:rhino:1.8.1")
     implementation("io.coil-kt:coil-video:2.5.0")  // 视频帧缩略图
+
+    // SMB/CIFS 网上邻居（SMB2）：浏览目录 + 流式下载。jcifs-ng 是 jcifs 的维护分支，
+    // SmbFile API 和 java.io.File 同形，接入成本最低。
+    //
+    // bcprov 是**必需**的：jcifs 的 SPNEGO/NTLM 协商要 org.bouncycastle.asn1.*
+    // （试过排除，连真实的 SMB 会直接 NoClassDefFoundError，集成测试会红）。
+    implementation("eu.agno3.jcifs:jcifs-ng:2.1.10")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")

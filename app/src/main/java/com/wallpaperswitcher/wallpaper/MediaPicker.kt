@@ -15,6 +15,7 @@ import com.wallpaperswitcher.engine.MediaPick
 import com.wallpaperswitcher.engine.MediaScanner
 import com.wallpaperswitcher.engine.MediaTypes
 import com.wallpaperswitcher.engine.SwitchPicking
+import com.wallpaperswitcher.engine.ShuffleDeckState
 import com.wallpaperswitcher.engine.WallpaperTarget
 import com.wallpaperswitcher.util.AppLog
 import java.util.concurrent.ConcurrentHashMap
@@ -158,16 +159,26 @@ internal class MediaPicker(
         )
         val totalCount = poolRows.size
         if (totalCount == 0) return null
-        if (shuffleShownIds.isEmpty() && shuffleAllCount == 0) {
-            // Reload the deck the previous session left behind
-            // (see ShuffleShown): one indexed scan of small rows
-            // instead of parsing a comma-separated id string.
+        // 内存牌堆为空就必须从库里恢复（见 ShuffleShown：一次索引扫描）。
+        //
+        // 以前的附加条件 `shuffleAllCount == 0` 是错的：那个计数是跨会话留下的，
+        // 引擎被系统重建后内存牌堆清空、计数却还在（本机实测卡在 8126，而当前池
+        // 只有 1319），恢复于是被跳过 —— 内存从 shown=0 抽签、预览按库里 shown=N
+        // 抽签，两条路必然算出不同的图，用户看到的就是"预览和实际切换不是同一张"。
+        if (shuffleShownIds.isEmpty()) {
             val savedIds = db.shuffleDao().getShownIds(slot)
-            val savedCount = dao.getLong(SettingsKeys.SHUFFLE_ALL_COUNT, 0L).toInt()
             if (savedIds.isNotEmpty()) {
                 shuffleShownIds.addAll(savedIds)
             }
-            shuffleAllCount = savedCount
+            // 镜像给预览用：库里那份是异步落盘的，永远慢一条（见 ShuffleDeckState）。
+            com.wallpaperswitcher.engine.ShuffleDeckState.replace(slot, shuffleShownIds)
+            // 计数只用于日志（"saved="），恢复后按当前启用数重新算，别沿用旧值。
+            shuffleAllCount = enabledCountCached(imageDao, slot)
+            AppLog.d(
+                tag,
+                "Shuffle deck restored from db: ${shuffleShownIds.size} ids " +
+                    "(saved=$shuffleAllCount now, pool=$totalCount)",
+            )
         }
         // Only a FINISHED pass starts a new one. Changing the
         // enabled set (import, toggle) keeps this pass going: the
@@ -179,6 +190,7 @@ internal class MediaPicker(
             )
         ) {
             shuffleShownIds.clear()
+            com.wallpaperswitcher.engine.ShuffleDeckState.clear(slot)
             db.shuffleDao().clearSlot(slot)
         }
         // Random UNSEEN pick, filtering the slot's id list in
@@ -200,6 +212,7 @@ internal class MediaPicker(
             // start a fresh pass (the pre-review fallback, restored
             // on request).
             shuffleShownIds.clear()
+            com.wallpaperswitcher.engine.ShuffleDeckState.clear(slot)
             db.shuffleDao().clearSlot(slot)
             candidate = MediaPick.randomFromPool(
                 imageDao, poolRows, lastId, pickSeq, emptyList()
@@ -233,6 +246,7 @@ internal class MediaPicker(
         // pass reset (see [deckLock]).
         deckLock.withLock {
             shuffleShownIds.add(mediaId)
+            com.wallpaperswitcher.engine.ShuffleDeckState.add(slot, mediaId)
             shuffleAllCount = enabledCountCached(imageDao, slot)
             pendingShuffleIds.add(mediaId)
         }

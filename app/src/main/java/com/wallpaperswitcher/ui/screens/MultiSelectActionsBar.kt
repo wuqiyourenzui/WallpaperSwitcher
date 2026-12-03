@@ -1,5 +1,6 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiButton
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -133,19 +134,13 @@ internal fun MultiSelectActionsBar(
                     }
                 }
                 if (onDisable != null) {
-                    FilledTonalButton(
+                    HiButton(
+                        text = stringResource(R.string.action_disable),
                         onClick = onDisable,
+                        icon = Icons.Filled.RemoveCircleOutline,
+                        cornerRadius = 14.dp,
                         modifier = Modifier.heightIn(min = 40.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.RemoveCircleOutline,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_disable), maxLines = 1)
-                    }
+                    )
                 }
                 Button(
                     onClick = onDelete,

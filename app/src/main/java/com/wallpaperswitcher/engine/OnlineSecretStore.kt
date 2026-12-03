@@ -50,6 +50,22 @@ object OnlineSecretStore {
         }
     }
 
+    /**
+     * 密码是否**因为密钥失效而丢失**（清除应用数据 / 换机恢复配置后常见）。
+     *
+     * 只有"存过密码但解不出来"才返回 true；本来就没设密码（blob 为空）返回 false。
+     * 调用方据此给出"请重新输入密码"的提示，而不是把空密码发出去、被服务端
+     * 回 401 后报成"账号或密码错误"（用户报告的就是这个现象）。
+     */
+    fun isCredentialLost(blob: String): Boolean = blob.isNotEmpty() && decrypt(blob).isEmpty()
+
+    /** 加密失败返回 null（而不是空串），让保存方能够提示用户重试。 */
+    fun encryptOrNull(plain: String): String? {
+        if (plain.isEmpty()) return ""
+        val out = encrypt(plain)
+        return out.ifEmpty { null }
+    }
+
     /** Returns "" when the blob is empty, malformed or undecryptable. */
     fun decrypt(blob: String): String {
         if (blob.isEmpty()) return ""

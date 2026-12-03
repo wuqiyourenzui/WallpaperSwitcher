@@ -85,6 +85,28 @@ internal fun OnlineMediaViewerDialog(
     entries: List<OnlineBrowser.Entry>,
     startIndex: Int,
     headers: Map<String, String>,
+    /**
+     * SMB 条目的大图加载器（下载 → 缩放 → 缓存 → 本地文件）。
+     *
+     * 查看器原来把 `entry.url` 直接交给 Coil：http 能带认证头直连，但 `smb://`
+     * Coil 不认识 —— 表现就是"点开一片空白"（用户报告）。非 SMB 来源传 null。
+     */
+    smbImage: (suspend (OnlineBrowser.Entry) -> java.io.File?)? = null,
+    /** SMB 来源（视频播放要用它的账号）；非 SMB 传 null。 */
+    smbSource: com.wallpaperswitcher.data.OnlineSource? = null,
+    /** 已解密的 SMB 口令（匿名访问时为空串）。 */
+    smbPassword: String? = null,
+    /** WebDAV/HTTP 图片：本地已有的 512px 小图（不联网），用来先秒出一张模糊底图。 */
+    onlineFastImage: (suspend (OnlineBrowser.Entry) -> java.io.File?)? = null,
+    /** WebDAV/HTTP 图片：2048px 大图（第一次下原图，之后命中本地缓存）。 */
+    onlineFullImage: (suspend (OnlineBrowser.Entry) -> java.io.File?)? = null,
+    /**
+     * 没有 `url` 的条目（压缩包内部）怎样拿到可播放的本地文件。
+     *
+     * 包内条目必须先解出来才能看：图片/视频统一走这条，解出来的路径交给
+     * Coil / ExoPlayer（`file://`）。为 null 时维持原来的"加载失败"行为。
+     */
+    entryFileLoader: (suspend (OnlineBrowser.Entry) -> java.io.File?)? = null,
     /** 正在为"设为壁纸"下载时置 true，底部显示文案。 */
     applying: Boolean,
     onDismiss: () -> Unit,
@@ -148,12 +170,31 @@ internal fun OnlineMediaViewerDialog(
                 HorizontalPager(
                     state = pagerState,
                     // 预组合左右各一页：滑过去时图片已经在加载，切换明显更跟手。
-                    beyondBoundsPageCount = 1,
+                    beyondViewportPageCount = 1,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 ) { page ->
                     val entry = entries[page]
-                    val url = entry.url
-                    if (url.isNullOrBlank()) {
+                    // 包内条目没有 url：按需解出本地文件（图片/视频都走这条路）。
+                    var localFile by remember(entry.path) {
+                        mutableStateOf<java.io.File?>(null)
+                    }
+                    var localLoading by remember(entry.path) { mutableStateOf(false) }
+                    LaunchedEffect(entry.path) {
+                        if (entry.url.isNullOrBlank() && entryFileLoader != null) {
+                            localLoading = true
+                            localFile = entryFileLoader.invoke(entry)
+                            localLoading = false
+                        }
+                    }
+                    val url = entry.url ?: localFile?.let { "file://${it.absolutePath}" }
+                    if (url.isNullOrBlank() && localLoading) {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            androidx.compose.material3.CircularProgressIndicator(color = Color.White)
+                        }
+                    } else if (url.isNullOrBlank()) {
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
@@ -164,18 +205,42 @@ internal fun OnlineMediaViewerDialog(
                             )
                         }
                     } else if (entry.mediaType == MediaTypes.VIDEO) {
+                        // url 在这个分支一定非空（上面已经挡掉了 isNullOrBlank）。
                         // 只有"当前页且已经停稳"才建播放器：滑走/滑动中立即释放，
                         // 避免同时开多个解码器（4K 一个就够重）。
                         if (page == pagerState.currentPage && !pagerState.isScrollInProgress) {
                             OnlineVideoSurface(
                                 url = url,
                                 headers = headers,
+                                // SMB 走自己的可随机读 DataSource（拖动=seek，不整段下载）
+                                smbUser = if (com.wallpaperswitcher.engine.SmbClient.isSmb(url)) {
+                                    smbSource?.username
+                                } else {
+                                    null
+                                },
+                                smbPassword = smbPassword,
                             )
                         } else {
                             Box(modifier = Modifier.fillMaxSize().background(Color.Black))
                         }
+                    } else if (com.wallpaperswitcher.engine.SmbClient.isSmb(url)) {
+                        // SMB 图片：先落成本地大图再显示（视频已在上面的播放器分支）。
+                        SmbViewerImage(
+                            entry = entry,
+                            loader = smbImage,
+                            headers = headers,
+                        )
+                    } else if (onlineFullImage != null) {
+                        OnlineHttpViewerImage(
+                            entry = entry,
+                            headers = headers,
+                            fastLoader = onlineFastImage,
+                            fullLoader = onlineFullImage,
+                            active = page == pagerState.currentPage &&
+                                !pagerState.isScrollInProgress,
+                        )
                     } else {
-                        ZoomableImage(url = url, headers = headers, title = entry.displayName)
+                        ZoomableImage(model = url, headers = headers, title = entry.displayName)
                     }
                 }
                 Row(
@@ -203,15 +268,102 @@ internal fun OnlineMediaViewerDialog(
     }
 }
 
+/**
+ * SMB 图片：先把远端文件落成本地大图（[SmbThumbs.loadFull]），再复用同一个
+ * 缩放视图。加载中是转圈，失败显示"加载失败"，不会像以前那样一片空白。
+ */
+@Composable
+private fun SmbViewerImage(
+    entry: OnlineBrowser.Entry,
+    loader: (suspend (OnlineBrowser.Entry) -> java.io.File?)?,
+    headers: Map<String, String>,
+) {
+    var file by remember(entry.path) { mutableStateOf<java.io.File?>(null) }
+    var failed by remember(entry.path) { mutableStateOf(false) }
+    LaunchedEffect(entry.path) {
+        val loaded = loader?.invoke(entry)
+        file = loaded
+        failed = loaded == null
+    }
+    val current = file
+    when {
+        current != null -> ZoomableImage(
+            model = current,
+            headers = headers,
+            title = entry.displayName,
+        )
+
+        failed -> Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text = stringResource(R.string.online_viewer_failed), color = Color.White)
+        }
+
+        // 加载中不显示任何提示（用户要求）：黑底等图到即可。
+        // 也顺便避开了 M3 进度圈在本项目会 NoSuchMethodError 崩进程的老坑。
+        else -> Box(modifier = Modifier.fillMaxSize())
+    }
+}
+
+/**
+ * WebDAV/HTTP 图片的大图（查看器用）。
+ *
+ * 分两段：
+ *  1. **先用网格已经落盘的 512px 小图立刻上屏**（不发网络请求）—— 点开就有画面，
+ *     不再是黑屏干等；
+ *  2. 同时后台生成 2048px 版本（第一次要下整张原图，这是网盘没有缩略图接口的
+ *     物理下限；之后再看同一张纯本地读盘），好了就替换掉模糊图。
+ *
+ * 老做法是把原图 URL 直接交给 Coil：每次点开都重下一遍 3~9 MB，网盘又只给
+ * 0.4~1.3 MB/s，于是"点一下等好几秒"。
+ */
+@Composable
+private fun OnlineHttpViewerImage(
+    entry: OnlineBrowser.Entry,
+    headers: Map<String, String>,
+    fastLoader: (suspend (OnlineBrowser.Entry) -> java.io.File?)?,
+    fullLoader: suspend (OnlineBrowser.Entry) -> java.io.File?,
+    /** 只有当前页才去下 2048 大图：Pager 会预组合相邻页，跟着下就是白抢带宽。 */
+    active: Boolean,
+) {
+    var fast by remember(entry.path) { mutableStateOf<java.io.File?>(null) }
+    var full by remember(entry.path) { mutableStateOf<java.io.File?>(null) }
+
+    LaunchedEffect(entry.path, fastLoader) {
+        fast = try {
+            fastLoader?.invoke(entry)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+    LaunchedEffect(entry.path, active, fullLoader) {
+        if (!active) return@LaunchedEffect
+        full = try {
+            fullLoader(entry)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    val shown = full ?: fast
+    if (shown != null) {
+        // 本地文件不需要认证头；headers 传空，免得 Coil 给 file:// 也加 Authorization。
+        ZoomableImage(model = shown, headers = emptyMap(), title = entry.displayName)
+    } else {
+        Box(modifier = Modifier.fillMaxSize())
+    }
+}
+
 /** 在线图片：Coil 直连（带认证头）+ 双击放大 / 放大后拖动平移。 */
 @Composable
-private fun ZoomableImage(url: String, headers: Map<String, String>, title: String) {
+private fun ZoomableImage(model: Any?, headers: Map<String, String>, title: String) {
     val context = LocalContext.current
-    var scale by remember(url) { mutableStateOf(1f) }
-    var offset by remember(url) { mutableStateOf(Offset.Zero) }
-    val request = remember(url) {
+    var scale by remember(model) { mutableStateOf(1f) }
+    var offset by remember(model) { mutableStateOf(Offset.Zero) }
+    val request = remember(model) {
         ImageRequest.Builder(context)
-            .data(url)
+            .data(model)
             .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
             .crossfade(true)
             .build()
@@ -222,7 +374,7 @@ private fun ZoomableImage(url: String, headers: Map<String, String>, title: Stri
             // 手势分流：**只有双指、或已经放大时才吃手势**，1x 单指左右滑动留给
             // HorizontalPager 翻页（OpenList 手感）。不能用 detectTransformGestures：
             // 它会把单指平移一起消费掉，实测翻不动页。
-            .pointerInput(url) {
+            .pointerInput(model) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
                     var event: androidx.compose.ui.input.pointer.PointerEvent
@@ -252,7 +404,7 @@ private fun ZoomableImage(url: String, headers: Map<String, String>, title: Stri
                     } while (event.changes.any { it.pressed })
                 }
             }
-            .pointerInput(url) {
+            .pointerInput(model) {
                 detectTapGestures(
                     onDoubleTap = {
                         // 双击在 1x 与 2.5x 之间切换（OpenList 的手感）。
@@ -289,6 +441,9 @@ private fun ZoomableImage(url: String, headers: Map<String, String>, title: Stri
 private fun OnlineVideoSurface(
     url: String,
     headers: Map<String, String>,
+    /** 非 null = SMB 视频：用能随机读的 DataSource（拖动进度就是 seek）。 */
+    smbUser: String? = null,
+    smbPassword: String? = null,
 ) {
     val context = LocalContext.current
     var placeholder by remember(url) { mutableStateOf<Bitmap?>(null) }
@@ -307,13 +462,22 @@ private fun OnlineVideoSurface(
         placeholder = OnlineVideoThumbs.load(context, url, headers)
     }
 
-    val player = remember(url) {
-        val dataSource = DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(headers)
-            .setAllowCrossProtocolRedirects(true)
-            .setUserAgent(com.wallpaperswitcher.engine.WebDavProps.USER_AGENT)
-            .createDataSource()
-        val mediaSource = ProgressiveMediaSource.Factory { dataSource }
+    val player = remember(url, smbUser, smbPassword) {
+        val factory: androidx.media3.datasource.DataSource.Factory =
+            if (com.wallpaperswitcher.engine.SmbClient.isSmb(url)) {
+                // SMB：jcifs 随机读，ExoPlayer 要哪一段读哪一段（几百 MB 的视频
+                // 也能秒开 + 拖动），不像"先下载再播"要等整段下完。
+                com.wallpaperswitcher.engine.SmbDataSourceFactory(
+                    smbUser.orEmpty(),
+                    smbPassword.orEmpty(),
+                )
+            } else {
+                DefaultHttpDataSource.Factory()
+                    .setDefaultRequestProperties(headers)
+                    .setAllowCrossProtocolRedirects(true)
+                    .setUserAgent(com.wallpaperswitcher.engine.WebDavProps.USER_AGENT)
+            }
+        val mediaSource = ProgressiveMediaSource.Factory(factory)
             .createMediaSource(MediaItem.fromUri(url))
         com.wallpaperswitcher.util.AppLog.d(
             "OnlineViewer",
@@ -358,24 +522,29 @@ private fun OnlineVideoSurface(
         }
     }
 
+    // 全屏状态：true 时同一个播放器实例改挂到全屏 Dialog（横屏 + 沉浸式）。
+    var fullscreen by remember(url) { mutableStateOf(false) }
+
     // 控件和画面在同一个界面里（上下排列），不是浮在视频上的覆盖层。
     Column(modifier = Modifier.fillMaxSize()) {
     Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-        AndroidView(
-            modifier = Modifier.fillMaxSize(),
-            // 用 layout 里的 TextureView 版 PlayerView（见 view_player_texture.xml）：
-            // 程序化创建无法指定 surface_type，只能靠 inflate。
-            factory = { ctx ->
-                (android.view.LayoutInflater.from(ctx).inflate(
-                    R.layout.view_player_texture,
-                    android.widget.FrameLayout(ctx),
-                    false,
-                ) as PlayerView).apply {
-                    this.player = player
-                }
-            },
-            onRelease = { view -> view.player = null },
-        )
+        if (!fullscreen) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                // 用 layout 里的 TextureView 版 PlayerView（见 view_player_texture.xml）：
+                // 程序化创建无法指定 surface_type，只能靠 inflate。
+                factory = { ctx ->
+                    (android.view.LayoutInflater.from(ctx).inflate(
+                        R.layout.view_player_texture,
+                        android.widget.FrameLayout(ctx),
+                        false,
+                    ) as PlayerView).apply {
+                        this.player = player
+                    }
+                },
+                onRelease = { view -> view.player = null },
+            )
+        }
         val frame = placeholder
         if (showPlaceholder && frame != null) {
             Image(
@@ -409,6 +578,41 @@ private fun OnlineVideoSurface(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
+        // 全屏按钮：**右上角**。
+        //
+        // 之前放在右下角，正好压住 PlayerView 底部的控制条（播放/进度/倍速/画质），
+        // 用户点设置会点到全屏。挪到右上，并加一层半透明底保证浅色画面上也能看清。
+        TextButton(
+            onClick = { fullscreen = true },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(8.dp)
+                .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp)),
+        ) {
+            Text(
+                text = stringResource(R.string.video_fullscreen),
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}
+// 全屏：同一个 ExoPlayer 实例挂到全屏 Dialog（横屏 + 沉浸式，退出恢复方向）。
+if (fullscreen) {
+    com.wallpaperswitcher.ui.screens.VideoFullscreenOverlay(onExit = { fullscreen = false }) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                (android.view.LayoutInflater.from(ctx).inflate(
+                    R.layout.view_player_texture,
+                    android.widget.FrameLayout(ctx),
+                    false,
+                ) as PlayerView).apply {
+                    this.player = player
+                }
+            },
+            onRelease = { view -> view.player = null },
+        )
     }
 }
 }

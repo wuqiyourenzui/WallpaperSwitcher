@@ -105,7 +105,7 @@ internal class SwitchExecutor(
         host.applyClarityMode()
         host.applyKenBurnsMode()
         host.setAutoRotateMismatch(try {
-            dao.getBool(SettingsKeys.ROTATE_MISMATCH_ENABLED, true)
+            dao.getBool(SettingsKeys.ROTATE_MISMATCH_ENABLED, false)
         } catch (_: Exception) {
             true
         })
@@ -237,71 +237,128 @@ internal class SwitchExecutor(
             val prefetched = prefetch.take()
             val cachedId = prefetched.imageId
             val cachedBmp = prefetched.bitmap
-            var cached: WallpaperImage? = null
-            if (prefetched.groupId == scopedGroupId && cachedId > 0L && cachedBmp != null) {
-                val img = imageDao.getImageById(cachedId)
-                if (img != null && img.groupId == scopedGroupId &&
-                    // The displayed image itself is never a valid "next":
-                    // re-applying it is a no-op for the user (see above).
-                    img.id != host.lastDisplayedId() &&
-                    !recovery.isFailed(img.id) &&
-                    // The cached bitmap may predate a 仅图片 / 仅视频 change:
-                    // drop it instead of showing a media the group no
-                    // longer allows.
-                    com.wallpaperswitcher.engine.GroupRules
-                        .allowsMedia(scopedFilter, img.mediaType)
-                ) {
-                    cached = img
-                    cachedBitmap = cachedBmp
-                    cachedRotateCw = prefetched.rotateCw
+            // 先算出"现在这一刻的下一张"，再决定能不能复用预取的位图。
+            //
+            // 预取是**上一次切换之后**算出来的，而媒体库／设置可能已经变过
+            // （WebDAV 同步、订阅导入、收藏、分组开关…）——首页的「下一张预览」
+            // 读的正是现在这份状态。以前只要预取"看起来还有效"就直接用它，
+            // 于是出现"预览是新图、切过去是同步前预取的老图"。
+            //
+            // 顺序模式（本组走完 → 下一个分组）走 GroupPick 里的共享 walker，
+            // 定时／手动／静态／预取／下一张预览因此永远落在同一张、同一分组。
+            // 换组后必须把 scope 一起换掉：下面写游标、记 shown、失败重试的过滤
+            // 都用它，否则新组的 `group_schedule.lastMediaId` 一直是 0，每次进
+            // 这一组都从第一张重来。
+            val fresh: WallpaperImage? = if (switchMode == SwitchMode.SEQUENTIAL) {
+                val walk = GroupPick.pickSequential(
+                    db, HOME_SLOT, scopedGroupId, lastId,
+                    pickSeq = pickSeq,
+                    favoriteWeight = favoriteWeight,
+                    recentIds = recentIds,
+                    // 顺序模式接**屏幕上这张**往下走：随机／洗牌期间分组游标
+                    // 不推进（它们的 tick 是屏幕级的），只按游标会从上次顺序
+                    // 模式的旧位置继续（用户反馈的那个 bug）。
+                    //
+                    // 引擎里的 id 可能是 0（App 里手动"设为壁纸"后引擎刚重启，
+                    // 内存里没有记录）——那就退回持久化的 LAST_IMAGE_ID，
+                    // 否则顺序模式会从调度游标（别的分组）继续。
+                    displayedId = host.lastDisplayedId().takeIf { it > 0L }
+                        ?: try {
+                            db.settingsDao().getLong(SettingsKeys.LAST_IMAGE_ID, 0L)
+                        } catch (_: Exception) {
+                            0L
+                        },
+                )
+                if (walk == null) {
+                    null
                 } else {
-                    cachedBmp.recycle()
+                    if (walk.groupId != scopedGroupId) {
+                        AppLog.d(
+                            tag,
+                            "Sequential: group $scopedGroupId exhausted, " +
+                                "advancing to ${walk.groupId}",
+                        )
+                    }
+                    scopedGroupId = walk.groupId
+                    scopedFilter = walk.filter
+                    walk.image
                 }
+            } else {
+                GroupPick.pick(
+                    db, HOME_SLOT, scopedGroupId, switchMode, lastId,
+                    pickSeq = pickSeq,
+                    filter = scopedFilter,
+                    newestFirst = com.wallpaperswitcher.engine.GroupRules
+                        .newestFirst(scopedGroup),
+                    favoriteWeight = favoriteWeight,
+                    recentIds = recentIds,
+                )
+            }
+            // 位图只在"预取的还是这一张"时复用；否则作废、按新结论解码。
+            val cached: WallpaperImage? =
+                if (cachedId > 0L && cachedBmp != null && fresh != null &&
+                    fresh.id == cachedId && !recovery.isFailed(fresh.id)
+                ) {
+                    fresh
+                } else {
+                    if (cachedId > 0L) {
+                        AppLog.d(
+                            tag,
+                            "Dropped stale prefetch: cache=$cachedId fresh=${fresh?.id}",
+                        )
+                    }
+                    null
+                }
+            if (cached != null) {
+                cachedBitmap = cachedBmp
+                cachedRotateCw = prefetched.rotateCw
             } else {
                 cachedBmp?.recycle()
             }
-            cached ?: run {
-                // 顺序模式（本组走完 → 下一个分组）走 GroupPick 里的共享 walker，
-                // 定时 / 手动 / 静态 / 预取 / 下一张预览因此永远落在同一张、同一
-                // 分组。换组后必须把 scope 一起换掉：下面写游标、记 shown、
-                // 失败重试的过滤都用它，否则新组的 `group_schedule.lastMediaId`
-                // 一直是 0，每次进这一组都从第一张重来。
-                if (switchMode == SwitchMode.SEQUENTIAL) {
-                    val walk = GroupPick.pickSequential(
-                        db, HOME_SLOT, scopedGroupId, lastId,
-                        pickSeq = pickSeq,
-                        favoriteWeight = favoriteWeight,
-                        recentIds = recentIds,
-                        // 顺序模式接**屏幕上这张**往下走：随机 / 洗牌期间分组游标
-                        // 不推进（它们的 tick 是屏幕级的），只按游标会从上次顺序
-                        // 模式的旧位置继续（用户反馈的那个 bug）。
-                        displayedId = host.lastDisplayedId(),
-                    )
-                    if (walk == null) {
-                        null
-                    } else {
-                        if (walk.groupId != scopedGroupId) {
-                            AppLog.d(
-                                tag,
-                                "Sequential: group $scopedGroupId exhausted, " +
-                                    "advancing to ${walk.groupId}",
-                            )
-                        }
-                        scopedGroupId = walk.groupId
-                        scopedFilter = walk.filter
-                        walk.image
-                    }
-                } else {
-                    GroupPick.pick(
-                        db, HOME_SLOT, scopedGroupId, switchMode, lastId,
-                        pickSeq = pickSeq,
-                        filter = scopedFilter,
-                        newestFirst = com.wallpaperswitcher.engine.GroupRules
-                            .newestFirst(scopedGroup),
-                        favoriteWeight = favoriteWeight,
-                        recentIds = recentIds,
-                    )
+            cached ?: fresh
+        } else if (switchMode == SwitchMode.SEQUENTIAL) {
+            // 屏幕级顺序切换：同样交给 GroupPick.pickSequential 走 —— 它会以
+            // **屏幕上那张所属的分组**为起点（见 GroupPick 里的说明），本组走完再进下一组。
+            // 旧路径 MediaPick.sequentialAcrossGroups 只认 lastId，用户手动设了一张图之后
+            // 就会从别的组的旧游标继续（"落到最后一个分组的最后一张"）。
+            val shownGroupId = try {
+                val shownId = sequentialDisplayedId()
+                if (shownId > 0L) {
+                    db.wallpaperImageDao().getImageById(shownId)?.groupId ?: 0L
+                } else 0L
+            } catch (_: Exception) {
+                0L
+            }
+            if (shownGroupId > 0L) {
+                prefetch.discardIfModeMismatch(switchMode)
+                awaitPrefetchReady()
+                prefetch.take().bitmap?.recycle()
+                val walk = GroupPick.pickSequential(
+                    db, HOME_SLOT, shownGroupId,
+                    lastId = 0L,
+                    pickSeq = pickSeq,
+                    favoriteWeight = favoriteWeight,
+                    recentIds = recentIds,
+                    displayedId = sequentialDisplayedId(),
+                )
+                if (walk != null) {
+                    scopedGroupId = walk.groupId
+                    scopedFilter = walk.filter
                 }
+                walk?.image
+            } else {
+                // 没有可参考的"屏幕上这张"（库里没记录）：退回原来的屏幕级走法。
+                val lastId = dao.getLong(SettingsKeys.LAST_IMAGE_ID)
+                awaitPrefetchReady()
+                prefetch.discardIfModeMismatch(switchMode)
+                prefetch.take().bitmap?.recycle()
+                picker.pickNextImage(
+                    switchMode, imageDao, lastId, dao,
+                    enabledCount = picker.enabledCountCached(imageDao, HOME_SLOT),
+                    pickSeq = pickSeq,
+                    favoriteWeight = favoriteWeight,
+                    recentIds = recentIds,
+                )
             }
         } else {
             val lastId = dao.getLong(SettingsKeys.LAST_IMAGE_ID)
@@ -322,36 +379,41 @@ internal class SwitchExecutor(
             val prefetched = prefetch.take()
             val cachedId = prefetched.imageId
             val cachedBmp = prefetched.bitmap
-            cachedRotateCw = prefetched.rotateCw
-            var cached: WallpaperImage? = null
-            // Only a screen-wide prefetch may satisfy a screen-wide switch.
-            if (prefetched.groupId == 0L && cachedId > 0L && cachedBmp != null) {
-                val img = imageDao.getImageById(cachedId)
-                if (img != null && !MediaTypes.isMotion(img.mediaType) &&
-                    img.id != host.lastDisplayedId() &&
-                    !recovery.isFailed(img.id)
+            // 先重算"现在这一刻的下一张"（理由见上面组分支的注释）：预取之后
+            // 媒体库／设置可能已经变过，而「下一张预览」读的是现在这份状态。
+            //
+            // Query the enabled count ONCE and reuse it: the SHUFFLE path used to
+            // re-count on every random attempt (up to 10x per switch) plus its own
+            // total-count query.
+            val enabledCount = picker.enabledCountCached(imageDao, HOME_SLOT)
+            val fresh = picker.pickNextImage(
+                switchMode, imageDao, lastId, dao,
+                enabledCount = enabledCount, pickSeq = pickSeq,
+                favoriteWeight = favoriteWeight, recentIds = recentIds
+            )
+            // Only a screen-wide prefetch may satisfy a screen-wide switch,
+            // and only while it is still the media this switch would pick.
+            val cached: WallpaperImage? =
+                if (prefetched.groupId == 0L && cachedId > 0L && cachedBmp != null &&
+                    fresh != null && fresh.id == cachedId
                 ) {
-                    val group = db.wallpaperGroupDao().getGroupById(img.groupId)
-                    if (group != null && group.isEnabled) cached = img
+                    fresh
+                } else {
+                    if (cachedId > 0L) {
+                        AppLog.d(
+                            tag,
+                            "Dropped stale prefetch: cache=$cachedId fresh=${fresh?.id}",
+                        )
+                    }
+                    null
                 }
-                if (cached == null) {
-                    cachedBmp.recycle()
-                }
-            }
             if (cached != null) {
                 cachedBitmap = cachedBmp
-                cached
+                cachedRotateCw = prefetched.rotateCw
             } else {
-                // Query the enabled count ONCE and reuse it: the SHUFFLE
-                // path used to re-count on every random attempt (up to 10x
-                // per switch) plus its own total-count query.
-                val enabledCount = picker.enabledCountCached(imageDao, HOME_SLOT)
-                picker.pickNextImage(
-                    switchMode, imageDao, lastId, dao,
-                    enabledCount = enabledCount, pickSeq = pickSeq,
-                    favoriteWeight = favoriteWeight, recentIds = recentIds
-                )
+                cachedBmp?.recycle()
             }
+            cached ?: fresh
         }
 
         if (nextImage == null) {
@@ -468,6 +530,9 @@ internal class SwitchExecutor(
             }
             else -> {
                 // Any → Image: load bitmap FIRST, then stop video + render atomically
+                // 但**声音必须立刻停**：解码可能要几百毫秒，不能让它继续响
+                // （用户报告：切到图片后声音慢半拍才停）。画面留在旧帧上直到新帧就绪。
+                host.renderer()?.silenceVideoAudioForSwitch()
                 video.markInactive()
                 var bitmap = cachedBitmap
                 var rotateCw = cachedRotateCw
@@ -617,6 +682,31 @@ internal class SwitchExecutor(
      * the old 250ms cap timed out on every slower image and made such taps
      * take a full extra decode.
      */
+    /**
+     * 顺序模式要接的"屏幕上这张"。
+     *
+     * 优先读 **`recent_shown` 最新一条**：引擎切换和 App 里"手动设为壁纸"都会往这张表里记，
+     * 所以它永远是"用户眼睛看到的那张"。只用内存里的 id 会漏掉后一种情况 ——
+     * 用户手动设了 A 组的图，引擎还记着上一张 B 组的图，顺序就从 B 组继续。
+     *
+     * 表里没数据时再退回内存 id / 持久化的 LAST_IMAGE_ID。
+     */
+    private suspend fun sequentialDisplayedId(): Long {
+        val recorded = try {
+            db.recentDao().recentIds(HOME_SLOT, 1).firstOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+        if (recorded > 0L) return recorded
+        val inMemory = host.lastDisplayedId()
+        if (inMemory > 0L) return inMemory
+        return try {
+            db.settingsDao().getLong(SettingsKeys.LAST_IMAGE_ID, 0L)
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
     private suspend fun awaitPrefetchReady() {
         if (!prefetch.isStoreInProgress()) return
         var waited = 0L

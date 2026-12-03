@@ -24,6 +24,14 @@ internal class MediaWindowController(
     private val imageDao: WallpaperImageDao,
     private val scope: CoroutineScope,
     private val currentGroupId: () -> Long?,
+    /**
+     * 当前分组的排序（[com.wallpaperswitcher.data.WallpaperGroup.sortOrder]）。
+     *
+     * 每次取页都**现读数据库**而不是读内存里的 groups Flow：改完设置立刻重载时，
+     * Flow 往往还没发出新值，用缓存值会按旧顺序再查一遍（表现为"第一次点了没反应，
+     * 点第二次才排好"）。
+     */
+    private val currentSortOrder: suspend () -> String = { "" },
     private val onToast: suspend (String) -> Unit,
 ) {
 
@@ -88,10 +96,8 @@ internal class MediaWindowController(
                 if (currentGroupId() == groupId) {
                     _totalImageCount.value = imageDao.getImageCountByGroup(groupId)
                     _windowStart.value = loadStart()
-                    _loadedImages.value = imageDao.getImagesByGroupPage(
-                        groupId,
-                        MediaWindow.PAGE,
-                        _windowStart.value,
+                    _loadedImages.value = imageDao.getImagesByGroupPageOrdered(
+                        groupImagesPageQuery(groupId, MediaWindow.PAGE, _windowStart.value)
                     )
                 }
             } catch (ce: CancellationException) {
@@ -113,6 +119,25 @@ internal class MediaWindowController(
      * 刷新时窗口从哪里开始：保持用户当前看的位置（删除一张后就地少一张），
      * 但总数变小后要夹回合法范围。
      */
+    /**
+     * 一页分组媒体；ORDER BY 来自分组「排序」设置（时间正/倒序、视频/图片在前）。
+     *
+     * 字符串只取自 [com.wallpaperswitcher.engine.GroupRules.groupImagesOrder] 的白名单，
+     * 参数全部走 bind，不拼接用户数据。
+     */
+    private suspend fun groupImagesPageQuery(
+        groupId: Long,
+        limit: Int,
+        offset: Int,
+    ): androidx.sqlite.db.SupportSQLiteQuery {
+        val order = com.wallpaperswitcher.engine.GroupRules.groupImagesOrder(currentSortOrder())
+        return androidx.sqlite.db.SimpleSQLiteQuery(
+            "SELECT * FROM wallpaper_images WHERE groupId = ? ORDER BY " + order +
+                " LIMIT ? OFFSET ?",
+            arrayOf<Any>(groupId, limit, offset),
+        )
+    }
+
     private fun loadStart(): Int {
         val total = _totalImageCount.value
         if (total <= 0) return 0
@@ -193,7 +218,9 @@ internal class MediaWindowController(
             MediaWindow.Action.None -> return false
         }
         if (limit <= 0) return false
-        val fetched = imageDao.getImagesByGroupPage(groupId, limit, offset)
+        val fetched = imageDao.getImagesByGroupPageOrdered(
+            groupImagesPageQuery(groupId, limit, offset)
+        )
         val next = MediaWindow.applied(action, window, fetched) ?: return false
         if (currentGroupId() != groupId) return false
         _windowStart.value = next.start

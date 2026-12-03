@@ -62,6 +62,15 @@ data class OnlineSource(
         const val TYPE_BING = "BING"
         const val TYPE_URL = "URL"
         const val TYPE_WEBDAV = "WEBDAV"
+
+        /**
+         * SMB／CIFS（网上邻居）。
+         *
+         * 复用 WebDAV 那几列：`webdavUrl` 存 `smb://host/share[/sub]`、`webdavPath`
+         * 存共享内的子目录，`username` 支持 `DOMAIN\user` 或 `user@domain`。
+         * 浏览、目录缓存、下载入组与 WebDAV 完全同一条链路（见 SmbBrowser）。
+         */
+        const val TYPE_SMB = "SMB"
         /** 美人图 (meirentu.club): a listing page whose albums are scraped. */
         const val TYPE_MEIRENTU = "MEIRENTU"
         /** 设置里的内置在线壁纸源（见 engine.OnlineBuiltins）。 */

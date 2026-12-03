@@ -57,6 +57,18 @@ interface OnlineItemDao {
     @Query("SELECT remoteKey FROM online_items WHERE sourceId = :sourceId")
     suspend fun remoteKeys(sourceId: Long): List<String>
 
+    /**
+     * 精确取一行（导入单个文件时查去重）。
+     *
+     * 以前用 `getBySource(sourceId).firstOrNull { it.remoteKey == ... }`：把一个来源
+     * 的**所有**行都读进内存再线性找。PikPak 这种一万多个文件的目录，导入一张图
+     * 就要全表扫一遍，批量导入时是 O(n²)。
+     */
+    @Query(
+        "SELECT * FROM online_items WHERE sourceId = :sourceId AND remoteKey = :remoteKey LIMIT 1"
+    )
+    suspend fun itemByKey(sourceId: Long, remoteKey: String): OnlineItem?
+
     /** 一次性 key 归一用：所有行（含只有 key、没有文件的别名行）。 */
     @Query("SELECT * FROM online_items")
     suspend fun getAllOnce(): List<OnlineItem>

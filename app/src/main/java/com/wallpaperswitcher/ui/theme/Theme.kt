@@ -1,5 +1,6 @@
 package com.wallpaperswitcher.ui.theme
 
+import kotlin.math.roundToInt
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -244,12 +245,15 @@ fun WallpaperSwitcherTheme(
     // dynamic/custom color schemes on every recomposition was a visible source
     // of jank when switching theme colors (each color tap rebuilt the whole
     // scheme tree and re-queried the system palette).
+    // 主题层**不做**柔化：开关、徽标、选中态这些小面积控件用用户选的原色最好看。
+    // 只有大面积实心块（按钮）才柔化，统一在 HiButton 里处理（见 softenAccent）。
+    val accent = customColor
     val colorScheme = remember(darkTheme, themeColorHex, customColor, context) {
         when {
             // Custom color takes priority
-            customColor != null -> {
-                if (darkTheme) customDarkColorScheme(customColor)
-                else customLightColorScheme(customColor)
+            accent != null -> {
+                if (darkTheme) customDarkColorScheme(accent)
+                else customLightColorScheme(accent)
             }
             // Android 12+ dynamic color
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -266,8 +270,8 @@ fun WallpaperSwitcherTheme(
     // neutral surface for whichever colour was picked, and it must NOT be the
     // general secondary-text colour - that is `onSurfaceVariant`, which stays
     // neutral now (see accentScheme).
-    val accentText = remember(colorScheme, customColor) {
-        readableAccent(customColor ?: colorScheme.primary, colorScheme.surface)
+    val accentText = remember(colorScheme, accent) {
+        readableAccent(accent ?: colorScheme.primary, colorScheme.surface)
     }
     CompositionLocalProvider(LocalAccentColor provides accentText) {
         MaterialTheme(
@@ -277,4 +281,28 @@ fun WallpaperSwitcherTheme(
             content = content
         )
     }
+}
+
+/**
+ * 主题色柔化。
+ *
+ * 设置里选的是"理想的强调色"，直接当主色用会偏刺眼（大面积实心按钮、选中态、
+ * 标题都用它）：饱和度 100%、明度也高。这里做两步：
+ *  - 饱和度 ×0.80（不那么"荧光"）；
+ *  - 明度：浅色模式 ×0.88（压暗一点，白底上不那么晃眼），深色模式 ×0.98。
+ * 色相不变，所以用户选的颜色仍然认得出。
+ */
+internal fun softenAccent(color: androidx.compose.ui.graphics.Color, dark: Boolean): androidx.compose.ui.graphics.Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(
+        android.graphics.Color.argb(color.alpha, color.red, color.green, color.blue),
+        hsv,
+    )
+    hsv[1] = (hsv[1] * 0.80f).coerceIn(0f, 1f)
+    hsv[2] = (hsv[2] * if (dark) 0.98f else 0.88f).coerceIn(0f, 1f)
+    // Compose 的 alpha 是 0..1，android.graphics 要 0..255。
+    val alphaInt = (color.alpha * 255f).roundToInt().coerceIn(0, 255)
+    return androidx.compose.ui.graphics.Color(
+        android.graphics.Color.HSVToColor(alphaInt, hsv)
+    )
 }

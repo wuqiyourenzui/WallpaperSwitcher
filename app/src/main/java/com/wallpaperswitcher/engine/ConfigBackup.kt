@@ -3,7 +3,7 @@ package com.wallpaperswitcher.engine
 import com.wallpaperswitcher.data.AppDatabase
 import com.wallpaperswitcher.data.SettingsKeys
 import com.wallpaperswitcher.data.WallpaperGroup
-import com.wallpaperswitcher.util.AppLog
+import com.wallpaperswitcher.util.AppLogimport androidx.room.withTransaction
 
 /**
  * 配置导出 / 导入: the wallpaper configuration (groups + global wallpaper
@@ -41,6 +41,8 @@ object ConfigBackup {
         SettingsKeys.GLOBAL_SWITCH_MODE,
         SettingsKeys.GLOBAL_SCALE_MODE,
         SettingsKeys.CLARITY_MODE,
+        SettingsKeys.BLUR_ENABLED,
+        SettingsKeys.BLUR_STRENGTH,
         SettingsKeys.ROTATE_MISMATCH_ENABLED,
         SettingsKeys.ROTATE_MISMATCH_CW,
         SettingsKeys.SWITCH_FADE_ENABLED,
@@ -52,9 +54,9 @@ object ConfigBackup {
         SettingsKeys.ENHANCE_ALGO,
         SettingsKeys.KEN_BURNS_ENABLED,
         SettingsKeys.VIDEO_PLAY_TO_END,
+        SettingsKeys.VIDEO_PLAY_TO_END_ONLY_VIDEO,
         SettingsKeys.VIDEO_LOOP_ENABLED,
         SettingsKeys.REMOTE_ON_DEMAND,
-        SettingsKeys.REMOTE_CACHE_MB,
         SettingsKeys.REMOTE_LOCK_SCREEN,
         SettingsKeys.VIDEO_PLAY_TO_END_REPEATS,
         SettingsKeys.RECENT_NO_REPEAT,
@@ -294,7 +296,7 @@ object ConfigBackup {
      * a source with the same URL is already there - updated in place
      * (see [RssSourceImport]). Returns how many were written.
      */
-    suspend fun apply(db: AppDatabase, config: Config): ApplyResult {
+    suspend fun apply(db: AppDatabase, config: Config): ApplyResult = db.withTransaction {
         var failures = 0
         for ((key, value) in config.settings) {
             if (key !in EXPORTED_SETTINGS) continue
@@ -354,7 +356,7 @@ object ConfigBackup {
         if (failures > 0) {
             AppLog.w(TAG, "config import: $failures write(s) failed")
         }
-        return ApplyResult(groups = created, sources = sources)
+        ApplyResult(groups = created, sources = sources)
     }
 }
 

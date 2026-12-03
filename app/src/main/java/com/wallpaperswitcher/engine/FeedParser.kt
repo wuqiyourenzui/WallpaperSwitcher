@@ -37,9 +37,146 @@ object FeedParser {
     fun parse(body: String): List<ParsedArticle> {
         val trimmed = body.trimStart()
         return when {
-            trimmed.startsWith("{") || trimmed.startsWith("[") -> parseJsonFeed(trimmed)
+            trimmed.startsWith("{") || trimmed.startsWith("[") ->
+                // 图片 API（栗次元风格）优先：`{"links":[…],"data":[{"link":…}]}`。
+                // 普通 JSON feed 没有这两个字段，会落回 parseJsonFeed。
+                parseImageApi(trimmed).ifEmpty { parseJsonFeed(trimmed) }
             else -> parseXml(trimmed)
         }
+    }
+
+    /**
+     * 图片 API 源的响应（栗次元 t.alcy.cc 的格式）：
+     *
+     * ```json
+     * {"category":"mp","code":200,"count":2,
+     *  "data":[{"id":"a.webp","link":"https://…/pic/mp/a.webp"}],
+     *  "links":["https://…/pic/mp/a.webp"]}
+     * ```
+     *
+     * **不按扩展名过滤**：`acg` 分类返回的是 mp4，壁纸软件本来就支持视频壁纸，
+     * 以后接视频链路时不需要再改解析层。
+     *
+     * `guid` = `分类/文件名`：同一个文件名在不同分类下不会互相覆盖，重复抓取
+     * 同一张图时也不会重复入库（`rss_articles` 的主键就是 sourceId+guid）。
+     */
+    fun parseImageApi(body: String): List<ParsedArticle> {
+        val parsed = try {
+            Json.parse(body)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val root = parsed as? Map<*, *>
+        val category = ((root?.get("category") as? String) ?: "").trim()
+        val links = LinkedHashSet<String>()
+        (root?.get("links") as? List<*>)?.forEach { entry ->
+            (entry as? String)?.let { absoluteUrl(it) }?.let { links.add(it) }
+        }
+        // 实测 `?pc=1&mp=1` 这种多参数请求会把 data 变成**单个对象**而不是数组，
+        // 老代码只处理数组，那种响应会被当成"空结果"整批丢掉。
+        when (val data = root?.get("data")) {
+            is List<*> -> data.forEach { entry ->
+                val map = entry as? Map<*, *> ?: return@forEach
+                absoluteUrl((map["link"] as? String).orEmpty())?.let { links.add(it) }
+            }
+            is Map<*, *> -> {
+                absoluteUrl((data["link"] as? String).orEmpty())?.let { links.add(it) }
+            }
+        }
+        // 通用图片 API（anime-pictures.net 风格）：
+        // `{"posts":[{"file_url":"//images.…/x.jpg","preview_url":"//op…/x_bp.jpg"}]}`
+        // 只在上面两个栗次元式字段都拿不到时才走这里 —— 否则普通 JSON Feed 会被
+        // 误判成图片源（`items[].url` 是文章链接，不是图片）。
+        if (links.isEmpty()) links.addAll(postMediaUrls(parsed))
+        if (links.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        return links.map { link ->
+            val fileName = link.substringAfterLast('/').substringBefore('?').ifBlank { link }
+            // 分类优先取响应里的 category；没有就从链接反推（/pic/<cat>/xxx）
+            // —— 多分类端点拼起来的源里，guid 必须带分类才不会互相覆盖。
+            val cat = category.ifBlank { categoryFromLink(link) }
+            ParsedArticle(
+                guid = if (cat.isEmpty()) fileName else "$cat/$fileName",
+                title = fileName,
+                link = link,
+                description = "",
+                content = "",
+                imageUrl = link,
+                publishedAt = now,
+                sort = cat,
+            )
+        }
+    }
+
+    /** 通用图片 API 里"条目数组"的候选字段名。**不含 `items`**：那是 JSON Feed 的键。 */
+    private val POST_LIST_KEYS = listOf("posts", "results", "images", "pictures", "list", "files")
+
+    /** 单条记录里图片直链的候选字段，按优先级取第一个能用的。 */
+    private val POST_URL_KEYS = listOf(
+        "file_url", "fileUrl", "image", "image_url", "imageUrl",
+        "url", "link", "src", "preview_url", "previewUrl", "thumb", "thumbnail",
+    )
+
+    /**
+     * 从"posts 风格"响应里取图片直链。
+     *
+     * anime-pictures 的响应是 `{"posts":[…]}`，字段名带下划线；这里只认扩展名像
+     * 媒体的 URL，站内链接、作者主页、标签页都会被挡掉。
+     */
+    private fun postMediaUrls(parsed: Any?): List<String> {
+        val out = LinkedHashSet<String>()
+        val containers = ArrayList<Any?>()
+        when (parsed) {
+            is Map<*, *> -> for (key in POST_LIST_KEYS) containers.add(parsed[key])
+            is List<*> -> containers.add(parsed)
+        }
+        for (container in containers) {
+            val rows: List<*> = when (container) {
+                is List<*> -> container
+                is Map<*, *> -> listOf(container)
+                else -> continue
+            }
+            for (row in rows) {
+                val map = row as? Map<*, *> ?: continue
+                for (key in POST_URL_KEYS) {
+                    val url = mediaUrl((map[key] as? String).orEmpty()) ?: continue
+                    out.add(url)
+                    break
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    /** 协议相对地址（`//images.example/x.jpg`）补成 `https:`；非 http(s) 一律拒绝。 */
+    private fun absoluteUrl(raw: String): String? {
+        var s = raw.trim()
+        if (s.isEmpty()) return null
+        if (s.startsWith("//")) s = "https:$s"
+        return if (s.startsWith("http://") || s.startsWith("https://")) s else null
+    }
+
+    /** 只接受看起来是媒体文件的地址：扩展名命中，或路径里明确带 `/images/`。 */
+    private fun mediaUrl(raw: String): String? {
+        val s = absoluteUrl(raw) ?: return null
+        val path = s.substringBefore('?').substringBefore('#').lowercase()
+        val media = MEDIA_SUFFIXES.any { path.endsWith(it) } || path.contains("/images/")
+        return if (media) s else null
+    }
+
+    private val MEDIA_SUFFIXES = listOf(
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".jxl",
+        ".mp4", ".webm", ".mkv", ".mov", ".m4v",
+    )
+
+    /** 从图片直链反推分类：`https://t.alcy.cc/pic/mp/87.webp` → `mp`。 */
+    private fun categoryFromLink(link: String): String {
+        val marker = "/pic/"
+        val idx = link.indexOf(marker)
+        if (idx < 0) return ""
+        return link.substring(idx + marker.length)
+            .substringBefore('/')
+            .ifBlank { "" }
     }
 
     // --- XML (RSS / Atom / RDF) --------------------------------------------------

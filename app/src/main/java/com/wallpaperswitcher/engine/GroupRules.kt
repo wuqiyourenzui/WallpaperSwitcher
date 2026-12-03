@@ -140,6 +140,47 @@ object GroupRules {
 
     /** 顺序=新的在前: the value [WallpaperGroup.sortOrder] may carry. */
     const val SORT_NEWEST = "NEWEST"
+    /** 时间顺序（旧 → 新）。 */
+    const val SORT_OLDEST = "OLDEST"
+    /** 视频/动图排在图片前面（同类内仍按时间倒序）。 */
+    const val SORT_VIDEO_FIRST = "VIDEO_FIRST"
+    /** 图片排在视频/动图前面（同类内仍按时间倒序）。 */
+    const val SORT_IMAGE_FIRST = "IMAGE_FIRST"
+
+    /** 旧值/未知值的统一归一口径：默认 = 时间倒序（与历史列表一致）。 */
+    fun normalizeSort(stored: String?): String = when (stored) {
+        SORT_OLDEST, SORT_VIDEO_FIRST, SORT_IMAGE_FIRST, SORT_NEWEST -> stored
+        else -> SORT_NEWEST
+    }
+
+    /**
+     * 分组网格的 ORDER BY 片段（**白名单**，只允许这里出现过的字符串拼进 SQL）。
+     *
+     * 必须是全序（addedAt 之后还要带 id：文件夹导入会给整批行盖同一毫秒，
+     * 只按 addedAt 排会让 OFFSET 分页重复/漏行）。
+     */
+    /**
+     * 文件夹导入的**插入顺序**（决定导入后在同一批里谁排在前面）。
+     *
+     * 分组网格是 `addedAt DESC, id DESC`：一次文件夹导入的 addedAt 几乎相同，
+     * 谁后插入谁 id 大、谁就排在前面。所以"视频在前"必须让视频**最后**插入。
+     * 时间模式不改变导入顺序（保持扫描顺序 = 文件夹里的原顺序）。
+     */
+    fun orderForImport(
+        stored: String?,
+        images: List<com.wallpaperswitcher.data.WallpaperImage>,
+    ): List<com.wallpaperswitcher.data.WallpaperImage> = when (normalizeSort(stored)) {
+        SORT_VIDEO_FIRST -> images.sortedBy { if (MediaTypes.isMotion(it.mediaType)) 1 else 0 }
+        SORT_IMAGE_FIRST -> images.sortedBy { if (MediaTypes.isMotion(it.mediaType)) 0 else 1 }
+        else -> images
+    }
+
+    fun groupImagesOrder(stored: String?): String = when (normalizeSort(stored)) {
+        SORT_OLDEST -> "addedAt ASC, id ASC"
+        SORT_VIDEO_FIRST -> "(CASE WHEN mediaType = 'IMAGE' THEN 1 ELSE 0 END) ASC, addedAt DESC, id DESC"
+        SORT_IMAGE_FIRST -> "(CASE WHEN mediaType = 'IMAGE' THEN 1 ELSE 0 END) DESC, addedAt DESC, id DESC"
+        else -> "addedAt DESC, id DESC"
+    }
 
     /**
      * Whether this group's sequential walk runs newest → oldest

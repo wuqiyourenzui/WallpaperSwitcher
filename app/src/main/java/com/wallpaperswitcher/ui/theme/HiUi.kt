@@ -1,5 +1,8 @@
 package com.wallpaperswitcher.ui.theme
 
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -26,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,11 +71,30 @@ object HiDims {
     val PageHorizontal = 16.dp
     val CardCorner = 16.dp
     val CardSpacing = 12.dp
+
+    /**
+     * 卡片内容的内边距。
+     *
+     * 以前各卡片自己写 14 / 16 / 20dp，同一页里卡片边缘就对不齐；MIUI/HyperOS 的
+     * 卡片是统一的 16dp，这里收敛成一个常量。
+     */
+    val CardInner = 16.dp
     val RowHorizontal = 18.dp
     val RowVertical = 14.dp
     val IconGap = 16.dp
     val PageTop = 8.dp
     val PageBottom = 28.dp
+
+    /**
+     * 两个"分区"之间的距离（标题 + 卡片算一个分区）。
+     *
+     * 之前各页自己写 8dp / 12dp / 16dp，扫一眼就能看出松紧不一；统一到这里，
+     * 以后只改一处。分区内部的行间距仍用 [RowVertical]。
+     */
+    val SectionGap = 20.dp
+
+    /** 分区标题到它下面那张卡片：比 [SectionGap] 小，标题才像"贴着"自己那张卡。 */
+    val TitleGap = 8.dp
     val NavOuterHeight = 64.dp
     val NavInnerHeight = 56.dp
 }
@@ -260,6 +283,9 @@ fun HiEmptyState(
     modifier: Modifier = Modifier,
     hint: String? = null,
     icon: ImageVector = Icons.Outlined.Image,
+    /** 有的话在说明下面给一个按钮：空状态最怕"知道空了但不知道下一步点哪"。 */
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     val accent = LocalAccentColor.current.takeIf { it != Color.Unspecified }
         ?: MaterialTheme.colorScheme.primary
@@ -293,16 +319,34 @@ fun HiEmptyState(
             Text(
                 text = hint,
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                 textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp),
+            )
+        }
+        if (actionLabel != null && onAction != null) {
+            Spacer(modifier = Modifier.height(18.dp))
+            // Miuix 按钮：空态的"下一步"按钮跟系统其它 Miuix 组件同一套配色。
+            HiButton(
+                text = actionLabel,
+                onClick = onAction,
+                submit = true,
+                cornerRadius = 14.dp,
+                horizontalPadding = 24.dp,
             )
         }
     }
 }
 
 /**
- * 悬浮胶囊底栏（对应 Miuix 的 NavigationBar / LiquidGlassNavigationBar）：
- * 圆角 32dp 的浮动条，选中项是一枚药丸高亮。
+ * 底栏：直接转发给 Miuix 的 `NavigationBar`。
+ *
+ * 历史：2026-11 曾改成自绘的悬浮胶囊底栏（HiFloatingNavBar），但真机上阴影在
+ * 首页 / 设置这两格始终左右不对称（系统 elevation 与手绘轮廓两版都试过），
+ * 用户要求回退到这里 —— 贴底通栏，观感稳定。
+ *
+ * 选中项用 selectedIcon（Miuix 的 NavigationItem 只带一个图标，按当前选中下标决定）；
+ * 配色 / 圆角 / 动效由 MiuixTheme 提供（见 HiMiuixTheme）。
  */
 @Composable
 fun HiNavigationBar(
@@ -312,89 +356,17 @@ fun HiNavigationBar(
     modifier: Modifier = Modifier,
 ) {
     if (items.isEmpty()) return
-    val accent = LocalAccentColor.current.takeIf { it != Color.Unspecified }
-        ?: MaterialTheme.colorScheme.primary
-    Box(
-        modifier = modifier
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)
-            .fillMaxWidth()
-            .height(HiDims.NavInnerHeight)
-            .clip(RoundedCornerShape(28.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
-            .padding(4.dp),
-    ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val slotWidth = maxWidth / items.size
-            // 选中指示器是一个真正会滑动的药丸（不是每个标签各自淡入淡出）：
-            // 只有一条，位置由弹簧驱动，连点 Tab 时它会从当前位置继续滑向新目标，
-            // 这是 HyperOS / M3 NavigationBar 的手感来源。
-            val target = selectedIndex.coerceIn(0, items.lastIndex).toFloat()
-            val indicatorPos by animateFloatAsState(
-                targetValue = target,
-                animationSpec = HiMotion.spatial(),
-                label = "hiNavIndicatorPos",
+    top.yukonga.miuix.kmp.basic.NavigationBar(
+        modifier = modifier.fillMaxWidth(),
+        items = items.mapIndexed { index, item ->
+            top.yukonga.miuix.kmp.basic.NavigationItem(
+                label = item.label,
+                icon = if (index == selectedIndex) item.selectedIcon else item.icon,
             )
-            Box(
-                modifier = Modifier
-                    .offset(x = slotWidth * indicatorPos)
-                    .width(slotWidth)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(accent.copy(alpha = 0.14f)),
-            )
-            Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                val unselectedTint = MaterialTheme.colorScheme.onSurfaceVariant
-                items.forEachIndexed { index, item ->
-                    // key(): 每个标签各自持有动画状态，条目增删或换序都不会串。
-                    key(item.label) {
-                        val selected = index == selectedIndex
-                        val progress by animateFloatAsState(
-                            targetValue = if (selected) 1f else 0f,
-                            // 图标缩放/颜色用更有弹性的曲线：选中时"跳"一下。
-                            animationSpec = HiMotion.spatialFast(),
-                            label = "hiNavProgress",
-                        )
-                        // 弹簧会过冲（0→1 时超过 1，1→0 时低于 0），Color.copy 对越界
-                        // alpha 会直接抛异常（真机崩过），颜色用的进度先夹到 0..1。
-                        val p = progress.coerceIn(0f, 1f)
-                        val tint = lerp(unselectedTint, accent, p)
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(24.dp))
-                                .clickable { onSelect(index) },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (selected) item.selectedIcon else item.icon,
-                                contentDescription = item.label,
-                                tint = tint,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .graphicsLayer {
-                                        // 12% 放大 + 触摸不到的轻微上移，看起来像"弹起来"。
-                                        val s = 1f + 0.12f * p
-                                        scaleX = s
-                                        scaleY = s
-                                        translationY = -1.5.dp.toPx() * p
-                                    },
-                            )
-                            Text(
-                                text = item.label,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                textAlign = TextAlign.Center,
-                                color = tint,
-                                modifier = Modifier.padding(top = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
+        },
+        selected = selectedIndex.coerceIn(0, items.lastIndex),
+        onClick = onSelect,
+    )
 }
 
 /** HyperIsland 的绿/红状态配色，用于「运行中 / 未运行」这类一句话状态。 */
@@ -417,7 +389,9 @@ fun HiStatCard(
 ) {
     HiCard(modifier = modifier, onClick = onClick) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(HiDims.CardInner),
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
@@ -492,8 +466,18 @@ fun Modifier.hiPressScale(
  * 条目进场淡入：返回 0→1 的 alpha，配合 `Modifier.graphicsLayer { alpha = ... }` 用。
  *
  * Compose 1.6 的 `animateItemPlacement` 只管"位移让位"，没有 1.7 `animateItem(fadeInSpec)`
- * 的淡入。这里用一帧延迟 + animateFloatAsState 复刻同样的语义：条目**第一次被组合**
- * （新插入、或滚进视野）时淡入，之后不再重放（remember 跟随该条目自己的 key）。
+ * 的淡入。这里用一帧延迟 + animateFloatAsState 复刻同样的语义。
+ *
+ * **只在"这一条确实第一次出现"的地方用（例如详情页的一次性区块）。**
+ * 不要用在 `LazyColumn` / `LazyVerticalGrid` 的 item 里：item 滑出视野时整个组合连同
+ * `remember` 一起被丢弃，滑回来会重新从 alpha=0 淡入 —— 快速滑动时就是"卡片先透明
+ * 一帧再出现、一闪一闪跟不上手指"，而且 `alpha < 1` 会强制一层离屏图层。
+ * 列表的进场感请交给 `Modifier.animateItemPlacement`（只在插入/让位时位移，滚动不参与）。
+ *
+ * 历史：首页分组卡片、订阅源的卡片和网格格子都曾经用它，两者都是滑动手感的直接来源，
+ * 2026-11 已全部移除（见 HomeScreen.GroupCard、SubscriptionScreen.RssSourceCard /
+ * RssSourceTile 的注释）。**目前 Lazy 列表里没有调用点**；想恢复"进场淡入"之前，
+ * 先确认那条动画不会跟着条目回收重放。
  */
 @Composable
 fun rememberEnterAlpha(durationMs: Int = 160): Float {
@@ -509,4 +493,275 @@ fun rememberEnterAlpha(durationMs: Int = 160): Float {
         label = "hiEnterAlpha",
     )
     return alpha.coerceIn(0f, 1f)
+}
+
+
+/**
+ * Miuix 外观的确认对话框，**参数与 Material3 的 `AlertDialog` 完全一致**，
+ * 所以各页面只需把 `AlertDialog(` 改成 `HiAlertDialog(`，内容一行都不用动。
+ *
+ * 为什么不用 Miuix 的 `SuperDialog`：它要求调用方传一个
+ * `show: MutableState<Boolean>`，而全项目 35 个对话框都是"由外层条件渲染"的
+ * 写法（`if (showX) AlertDialog(...)`）。为这层差异去改 35 处状态管理不值得，
+ * 这里用 Miuix 的配色 + 圆角把外框画成 HyperOS 的样子，行为保持原样。
+ */
+@Composable
+fun HiAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    shape: androidx.compose.ui.graphics.Shape =
+        androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+    containerColor: androidx.compose.ui.graphics.Color =
+        top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surfaceVariant,
+    icon: (@Composable () -> Unit)? = null,
+    titleContentColor: androidx.compose.ui.graphics.Color =
+        top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurface,
+    textContentColor: androidx.compose.ui.graphics.Color =
+        top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurfaceSecondary,
+    tonalElevation: androidx.compose.ui.unit.Dp = 0.dp,
+    properties: androidx.compose.ui.window.DialogProperties =
+        androidx.compose.ui.window.DialogProperties(),
+) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = properties,
+    ) {
+        androidx.compose.material3.Surface(
+            modifier = modifier,
+            shape = shape,
+            color = containerColor,
+            tonalElevation = tonalElevation,
+        ) {
+            Column(modifier = Modifier.padding(24.dp)) {
+                icon?.let {
+                    it()
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
+                title?.let {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.material3.LocalContentColor provides titleContentColor,
+                    ) { it() }
+                    Spacer(modifier = Modifier.height(8.dp))
+                }
+                text?.let {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.material3.LocalContentColor provides textContentColor,
+                    ) { it() }
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 展示用的名字：库里的 `displayName` 可能是 percent-encoded（WebDAV / SMB 导入时
+ * 服务端给的就是这种 href 形态）。直接显示会看到 `%E5%9B%BD%E6%BC%AB...` 这种乱码，
+ * 这里解码一次；解不出来就原样返回。
+ */
+fun decodeNameForDisplay(raw: String): String {
+    if (raw.indexOf('%') < 0) return raw
+    return try {
+        java.net.URLDecoder.decode(raw, "UTF-8")
+    } catch (_: Throwable) {
+        raw
+    }
+}
+
+/**
+ * Miuix 风格的筛选 chip：选中 = 主题色实心 + 反白字，未选中 = 浅灰。
+ *
+ * Miuix 本身没有 chip 组件，这里用它的配色手写一个，替代 Material 的
+ * `FilterChip`（它的描边、选中勾选、灰色系和 Miuix 的胶囊按钮不搭）。
+ */
+@Composable
+fun HiChip(
+    selected: Boolean,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    /** 可选前置图标（分组的「时段 / 排序 / 素材」芯片带图标）。 */
+    icon: ImageVector? = null,
+) {
+    val colors = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+    val foreground = if (selected) colors.onPrimary else colors.onSecondaryVariant
+    Row(
+        modifier = modifier
+            .clip(androidx.compose.foundation.shape.RoundedCornerShape(50))
+            .background(if (selected) colors.primary else colors.secondaryVariant)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        icon?.let {
+            Icon(
+                imageVector = it,
+                contentDescription = null,
+                tint = foreground,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = foreground,
+            maxLines = 1,
+        )
+    }
+}
+
+/**
+ * Miuix 风格的按钮，**支持图标**。
+ *
+ * 为什么不用 Miuix 自带的 `Button`：它只接收 `text: String`，放不了图标；
+ * 而项目里"图标 + 文字"的按钮很多（新建分组、清理存储、去重…），
+ * 直接换会丢图标。这里用 Miuix 的配色和圆角画一个等价外观：
+ *  - submit = true → 主操作（主题色实心 + 反白字）；
+ *  - submit = false → 次要操作（浅灰底 + 深色字）；
+ *  - enabled = false → 置灰。
+ */
+@Composable
+fun HiButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    submit: Boolean = false,
+    enabled: Boolean = true,
+    cornerRadius: Dp = 16.dp,
+    /** 标签最多几行（窄屏上"添加壁纸"这种长词需要两行，见分组详情）。 */
+    maxLines: Int = 1,
+    /** 左右内边距。默认 18dp；三个按钮等宽排一行时用 8dp，否则文字会被挤到折行。 */
+    horizontalPadding: Dp = 18.dp,
+    /** 上下内边距，默认 11dp。 */
+    verticalPadding: Dp = 11.dp,
+) {
+    val colors = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+    // 只有主操作（大面积实心块）柔化：开关/徽标那些小控件仍用原色。
+    val isDark = colors.background.luminance() < 0.5f
+    val primarySoft = softenAccent(colors.primary, isDark)
+    val background = when {
+        !enabled -> colors.disabledSecondaryVariant
+        submit -> primarySoft
+        else -> colors.secondaryVariant
+    }
+    val foreground = when {
+        !enabled -> colors.disabledOnSecondaryVariant
+        submit -> colors.onPrimary
+        else -> colors.onSecondaryVariant
+    }
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(cornerRadius)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(background)
+            // 次要态（浅灰底）放在浅色卡片上几乎看不出边界，补一圈淡描边，
+            // 让「暂停」这类按钮明确"是个按钮"；主操作实心，不需要描边。
+            .then(
+                if (enabled && !submit) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = colors.onSurfaceVariantSummary.copy(alpha = 0.22f),
+                        shape = shape,
+                    )
+                } else {
+                    Modifier
+                }
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        icon?.let {
+            Icon(
+                imageVector = it,
+                contentDescription = null,
+                tint = foreground,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            color = foreground,
+            maxLines = maxLines,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * 紧凑标题栏：左对齐标题 + 返回键 + 右侧动作。
+ *
+ * 为什么不用 Miuix 的 `TopAppBar`：它为大标题折叠常驻预留 [TopAppBarExpandedHeight]
+ * （48dp），我们不做折叠，于是状态栏和标题之间空出一大块（首页尤其明显）。
+ * 这里只按内容算高度：状态栏 inset + 6dp 上下留白 + 一行 26sp 标题。
+ */
+@Composable
+fun HiCompactTopBar(
+    title: String,
+    /**
+     * 当前页是否有返回按钮。
+     *
+     * 标题是跟在返回按钮**后面**的，所以"有没有返回按钮"会决定标题的起始 x：
+     * 以前这个差异是**瞬移**的（从子页返回主界面时标题一下右移 40dp），观感上
+     * 就是"标题跳了一下"。现在把这段偏移做成动画，和页面过渡同步。
+     */
+    hasBack: Boolean = false,
+    navigationIcon: @Composable () -> Unit = {},
+    actions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {},
+) {
+    // 返回键的槽位**永远保留**：它本身占 48dp，如果不留，"有/没有返回键"就会让
+    // 标题左右移动（从子页返回主界面时标题会跳一下）。固定槽位后标题的所有页面
+    // 起始位置完全一致。
+    val navSlot = 44.dp
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier.size(navSlot),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (hasBack) navigationIcon()
+            }
+            Text(
+                text = title,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 4.dp),
+            )
+            actions()
+        }
+    }
 }

@@ -46,3 +46,7 @@ local.properties
 .rss-src-dump.txt
 classes.dex
 
+
+# --- 签名密钥：绝不入库。这是应用自己的签名，公开后任何人都能给同名包签更新 ---
+/tools/*.keystore
+/tools/*.jks

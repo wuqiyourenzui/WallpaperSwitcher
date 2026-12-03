@@ -9,6 +9,27 @@ import org.junit.Test
 
 class GroupRulesTest {
 
+    private fun img(id: Long, type: String) =
+        com.wallpaperswitcher.data.WallpaperImage(id = id, groupId = 1L, uri = "u$id", mediaType = type)
+
+    @Test
+    fun importOrderPutsVideosLastSoTheyShowFirst() {
+        // 列表是 addedAt DESC, id DESC：后插入 = 先显示。
+        val items = listOf(img(1, "VIDEO"), img(2, "IMAGE"), img(3, "GIF"), img(4, "IMAGE"))
+        val videoFirst = GroupRules.orderForImport(GroupRules.SORT_VIDEO_FIRST, items)
+        assertEquals(listOf(2L, 4L, 1L, 3L), videoFirst.map { it.id })   // 图片先插入，动图最后
+        val imageFirst = GroupRules.orderForImport(GroupRules.SORT_IMAGE_FIRST, items)
+        assertEquals(listOf(1L, 3L, 2L, 4L), imageFirst.map { it.id })   // 动图先插入，图片最后
+    }
+
+    @Test
+    fun importOrderLeavesTimeModesAlone() {
+        val items = listOf(img(1, "VIDEO"), img(2, "IMAGE"))
+        assertEquals(listOf(1L, 2L), GroupRules.orderForImport(GroupRules.SORT_NEWEST, items).map { it.id })
+        assertEquals(listOf(1L, 2L), GroupRules.orderForImport(GroupRules.SORT_OLDEST, items).map { it.id })
+        assertEquals(listOf(1L, 2L), GroupRules.orderForImport(null, items).map { it.id })
+    }
+
     private fun group(from: Int, to: Int) =
         WallpaperGroup(name = "g", activeFromMinute = from, activeToMinute = to)
 

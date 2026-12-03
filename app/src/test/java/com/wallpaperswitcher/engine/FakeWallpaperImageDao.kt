@@ -101,6 +101,31 @@ class FakeWallpaperImageDao(
         .drop(offset.coerceAtLeast(0))
         .take(limit.coerceAtLeast(0))
 
+    /**
+     * 生产里按分组「排序」动态排 SQL；测试里只需要分页语义，所以直接复用上面的
+     * 默认顺序（参数从 RawQuery 的 bind 里取，保持和真实调用一致）。
+     */
+    override suspend fun getImagesByGroupPageOrdered(
+        query: androidx.sqlite.db.SupportSQLiteQuery,
+    ): List<WallpaperImage> {
+        // SupportSQLiteQuery 没有 arg(i) 访问器（只有 sql/argCount + bindTo），
+        // 测试里用一个"接住参数"的 program 把 (groupId, limit, offset) 取回来。
+        val bound = ArrayList<Any?>(3)
+        query.bindTo(object : androidx.sqlite.db.SupportSQLiteProgram {
+            override fun bindNull(index: Int) { bound.add(null) }
+            override fun bindLong(index: Int, value: Long) { bound.add(value) }
+            override fun bindDouble(index: Int, value: Double) { bound.add(value) }
+            override fun bindString(index: Int, value: String) { bound.add(value) }
+            override fun bindBlob(index: Int, value: ByteArray) { bound.add(value) }
+            override fun clearBindings() { bound.clear() }
+            override fun close() = Unit
+        })
+        val groupId = (bound.getOrNull(0) as? Number)?.toLong() ?: return emptyList()
+        val limit = (bound.getOrNull(1) as? Number)?.toInt() ?: 0
+        val offset = (bound.getOrNull(2) as? Number)?.toInt() ?: 0
+        return getImagesByGroupPage(groupId, limit, offset)
+    }
+
     override suspend fun getAllImagesSync(): List<WallpaperImage> = images.toList()
 
     override suspend fun getImageById(id: Long): WallpaperImage? =

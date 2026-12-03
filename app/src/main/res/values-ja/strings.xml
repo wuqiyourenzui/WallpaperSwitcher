@@ -48,6 +48,14 @@
     <string name="button_color_white">白</string>
     <string name="button_color_black">黒</string>
     <string name="settings_switch_mode">切り替えモード</string>
+
+
+
+
+    <string name="settings_recent_no_repeat_off">オフ</string>
+    <string name="settings_recent_no_repeat_value">直近 %1$d 枚</string>
+    <string name="settings_recent_no_repeat_hint">ランダム時のみ、直前に表示した画像を避けます（シャッフル・順序は元から重複なし）</string>
+    <string name="settings_recent_no_repeat">直近 N 枚を除外</string>
     <string name="switch_mode_random">ランダム</string>
     <string name="switch_mode_sequential">順番</string>
     <string name="switch_mode_shuffle">シャッフル</string>
@@ -83,6 +91,13 @@
     <string name="settings_usage_access_hint">タップして「使用状況へのアクセス」を許可してください</string>
     <string name="settings_video_sound">動画壁紙の音声</string>
     <string name="settings_video_sound_hint">ホーム画面が見えているときだけ音声を再生</string>
+    <string name="settings_video_sound_volume">壁紙の音量</string>
+    <string name="settings_video_sound_volume_hint">0–100%：システムのメディア音量に掛け合わせます（システム音量より大きくはなりません）</string>
+    <string name="settings_video_sound_independent">独立音量</string>
+    <string name="settings_video_sound_independent_hint">アラーム音量トラックを使います。メディア音量キーや他アプリの音量は壁紙に影響しません。上限はシステムのアラーム音量です。イヤホン接続時はイヤホンへ出力します</string>
+    <string name="settings_video_sound_alarm_volume">現在のアラーム音量 %1$d/%2$d</string>
+    <string name="settings_video_sound_alarm_open">システム設定でアラーム音量を調整</string>
+    <string name="settings_video_sound_alarm_restore">以前のバージョンがアラーム音量を最大にしたままかも · %1$d に戻す</string>
     <string name="settings_lock_timer">ロック画面のタイマー切り替え</string>
     <string name="settings_lock_timer_hint">下の間隔でロック画面の壁紙だけを切り替えます</string>
     <string name="settings_lock_interval">ロック画面の切り替え間隔</string>
@@ -92,6 +107,12 @@
     <string name="settings_button_alpha">透明度</string>
     <string name="settings_button_alpha_hint" formatted="false">値が小さいほど透明になります（既定 10%）</string>
     <string name="settings_button_color">ボタンの色</string>
+    <string name="settings_button_size">ボタンの大きさ</string>
+    <string name="settings_button_size_hint" formatted="false">ドラッグで調整、離すと反映（既定 48dp）</string>
+    <string name="settings_button_gesture">ジェスチャー</string>
+    <string name="settings_button_gesture_hint" formatted="false">タップ＝次へ · 素早くダブルタップ＝前へ</string>
+    <string name="floating_previous_ok">前の壁紙に戻しました</string>
+    <string name="floating_previous_none">戻せる前の壁紙がまだありません</string>
     <string name="button_color_custom">カスタム</string>
     <string name="settings_button_text">ボタンの文字</string>
     <string name="settings_button_text_custom">カスタム文字</string>
@@ -106,6 +127,9 @@
     <string name="settings_theme_color">テーマカラー</string>
     <string name="theme_color_system">システムに従う</string>
     <string name="settings_section_logs">実行ログ</string>
+    <string name="settings_section_wallpaper">壁紙と切り替え</string>
+    <string name="settings_section_media">メディアとストレージ</string>
+    <string name="settings_section_app">アプリと外観</string>
     <string name="settings_export_logs">実行ログを書き出す</string>
     <string name="settings_export_logs_hint">端末情報・設定・実行ログを含みます。開発者の調査に役立ちます</string>
     <string name="action_exporting">書き出し中…</string>
@@ -121,11 +145,15 @@
     <string name="settings_section_power">バッテリー消費</string>
     <string name="settings_power_hint">コルーチンでスケジュールするため、消費電力はごくわずかです。</string>
     <string name="settings_section_about">アプリ情報</string>
-    <string name="about_version">壁紙切り替え v1.1</string>
+    <string name="about_version">壁紙切り替え %1$s</string>
     <string name="about_desc">軽量な壁紙自動切り替えツール。グループ管理と多彩な切り替えモードに対応。</string>
     <string name="settings_auto_scan_interval">自動スキャン間隔</string>
     <string name="settings_auto_scan_interval_hint">最短約 15 分。実際の実行はシステム任せ</string>
     <string name="action_cancel">キャンセル</string>
+    <string name="online_archive_need_password">この圧縮ファイルは暗号化されています（パスワードが必要）</string>
+    <string name="online_archive_wrong_password">パスワードが違います。もう一度入力してください</string>
+    <string name="online_archive_verifying">確認中…</string>
+    <string name="online_archive_password_label">圧縮ファイルのパスワード</string>
     <string name="action_ok">OK</string>
     <string name="interval_custom">カスタム時間</string>
     <string name="interval_seconds_label">秒数</string>
@@ -226,6 +254,13 @@
     <string name="sort_media_first">件数が多い順</string>
     <string name="sort_name">名前順</string>
     <string name="sort_time">日付順</string>
+    <string name="sort_desc">降順</string>
+    <string name="sort_asc">昇順</string>
+    <string name="sort_by_size">サイズ</string>
+    <string name="sort_by_name">名前</string>
+    <string name="sort_default">既定の順序</string>
+    <string name="sort_by_time">更新日時</string>
+    <string name="sort_by_created">作成日時</string>
     <string name="state_scanning_folders">フォルダをスキャン中...</string>
     <string name="folder_empty_scan">画像や動画を含むフォルダが見つかりません</string>
     <string name="folder_empty_filter">一致するフォルダがありません</string>
@@ -367,6 +402,16 @@
     <string name="group_days_weekdays">平日</string>
     <!-- グループの素材タイプ -->
     <string name="group_media_label">素材</string>
+
+
+
+
+    <string name="group_sort_label">並び替え</string>
+    <string name="group_sort_newest">新しい順（新→旧）</string>
+    <string name="group_sort_oldest">古い順（旧→新）</string>
+    <string name="group_sort_video_first">動画を先に</string>
+    <string name="group_sort_image_first">画像を先に</string>
+    <string name="group_sort_hint">このグループ内の並びだけを変更します（「順序」モードは時間方向に従います）</string>
     <string name="group_media_both">画像と動画</string>
     <string name="group_media_image">画像のみ</string>
     <string name="group_media_video">動画のみ</string>
@@ -383,6 +428,9 @@
     <string name="settings_video_play_to_end_repeats">再生回数</string>
     <string name="settings_video_play_to_end_repeats_hint">この回数だけ再生したら切り替え（タイマー切替とは無関係）／手動・ロック解除の切替は即時</string>
     <string name="settings_video_play_to_end_repeats_value">%1$d 回</string>
+
+    <string name="settings_video_play_to_end_only_video">動画のみ切り替え</string>
+    <string name="settings_video_play_to_end_only_video_hint">再生後に動画/GIFだけに切り替えます（画像には切り替えません）。他に動画が無い場合は再生を続けます</string>
     <string name="settings_video_play_to_end_repeats_input">再生回数（正の整数）</string>
     <string name="settings_video_loop">動画をループ再生</string>
     <string name="settings_video_loop_hint">動画壁紙をループします。オフにすると一度だけ再生して最後のフレームで停止します</string>
@@ -407,6 +455,7 @@
     <string name="title_subscriptions">購読</string>
     <string name="nav_subscriptions">購読</string>
     <string name="rss_empty">購読ソースがありません。右下から追加するか、阅读(Legado)のソースをインポートしてください。</string>
+    <string name="rss_empty_hint">RSS / Web ソースを追加すると、その画像や動画をグループに取り込めます</string>
     <string name="rss_add">購読ソースを追加</string>
     <string name="rss_import_legado">阅读(Legado)ソースをインポート</string>
     <string name="rss_delete_title">購読ソースを削除</string>
@@ -426,10 +475,10 @@
     <string name="rss_edit_all_fields_hint">阅读のソース JSON と 1 対 1 対応。空にするとそのフィールドを削除し、保存で反映します。</string>
     <string name="rss_edit_field_key">フィールド名</string>
     <string name="rss_edit_add_field">フィールドを追加</string>
-    <string name="settings_rss_download_dir">購読画像の保存先フォルダ</string>
+    <string name="settings_rss_download_dir">保存先フォルダ（購読 + WebDAV）</string>
     <string name="settings_rss_download_dir_default">アプリ専用フォルダ（既定・ギャラリーに表示されません）</string>
     <string name="settings_rss_download_dir_reset">既定に戻す</string>
-    <string name="settings_rss_download_dir_saved">保存先を変更しました。新しく取り込んだ画像はこのフォルダに入ります</string>
+    <string name="settings_rss_download_dir_saved">保存先を変更しました。購読と WebDAV の新しいファイルはここに入ります</string>
     <string name="settings_rss_download_dir_reset_done">アプリ専用フォルダに戻しました</string>
     <string name="rss_article">記事</string>
     <string name="rss_open_in_browser">ブラウザで開く</string>
@@ -653,11 +702,17 @@
     <string name="pick_archive">アーカイブ</string>
     <string name="rss_use_this_video">この動画を使う</string>
     <string name="online_netdisk_section">ネットワークドライブ</string>
+    <string name="online_netdisk_group_display">表示</string>
+    <string name="online_netdisk_group_account">アカウント</string>
+    <string name="online_netdisk_group_connection">接続</string>
     <string name="online_netdisk_add">ドライブを追加 (WebDAV)</string>
     <string name="online_netdisk_none">まだドライブが追加されていません</string>
+    <string name="online_netdisk_empty_hint">WebDAV アドレス（NAS など）を追加すると、ファイルをそのまま壁紙にできます</string>
     <string name="online_netdisk_edit_title">ドライブを編集</string>
     <string name="online_netdisk_name">名前（任意）</string>
-    <string name="online_netdisk_url_webdav">URL 例: http://192.168.1.10:5244/dav</string>
+    <string name="online_netdisk_url_webdav">URL 例: http:\/\/192.168.1.10:5244\/dav または smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_url_hint">http:\/\/192.168.1.10:5244\/dav または smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_address">アドレス</string>
     <string name="online_netdisk_path">フォルダ 例: /壁紙</string>
     <string name="online_netdisk_user">ユーザー名</string>
     <string name="online_netdisk_password">パスワード（空欄＝変更しない）</string>
@@ -668,6 +723,10 @@
     <string name="online_netdisk_testing">テスト中…</string>
     <string name="online_netdisk_test_fail">接続失敗: %1$s</string>
     <string name="online_netdisk_browse_hint">タップしてドライブを開き、画像や動画を壁紙にします</string>
+    <string name="online_netdisk_delete_confirm">削除されるのはソース設定だけです。グループに追加済みの壁紙は残ります。</string>
+    <string name="online_netdisk_delete_title">このソースを削除しますか？</string>
+    <string name="online_netdisk_save_failed">保存できませんでした。もう一度お試しください</string>
+    <string name="online_netdisk_invalid_url">アドレスが正しくありません：WebDAV は http(s):\/\/、SMB は smb:\/\/ホスト\/共有名</string>
     <string name="online_browse_loading">フォルダを読み込み中…</string>
     <string name="online_browse_empty">ここに使える画像・動画はありません</string>
     <string name="online_browse_error">読み込み失敗: %1$s</string>
@@ -685,7 +744,7 @@
     <string name="online_viewer_downloading">壁紙に設定するためダウンロード中…</string>
     <string name="online_viewer_buffering">バッファリング中…</string>
     <string name="online_viewer_play_failed">再生に失敗しました: %1$s</string>
-    <string name="online_browse_search">このフォルダを検索…</string>
+    <string name="online_browse_search">このフォルダーとサブフォルダーを検索…</string>
     <string name="online_browse_load_more">さらに読み込む（残り %1$d 件）</string>
     <string name="online_browse_no_match">このフォルダに「%1$s」に一致するものはありません</string>
     <string name="online_browse_search_deep">サブフォルダも検索</string>
@@ -707,11 +766,55 @@
     <string name="online_group_create">新しいグループ…</string>
     <string name="online_group_name">グループ名</string>
     <string name="online_group_progress">%1$s / %2$s（%3$d%%）</string>
-    <string name="settings_webdav_download_dir">WebDAV の保存先</string>
-    <string name="settings_webdav_download_dir_default">アプリ専用フォルダ（既定）</string>
-    <string name="settings_webdav_download_dir_reset">既定に戻す</string>
+    <string name="settings_current_dir">現在のフォルダー</string>
     <string name="online_viewer_add_to_group_count">グループに追加（%1$d）</string>
     <string name="online_browse_added_count">%1$d 件を追加しました</string>
     <string name="online_browse_added_partial">%1$d 件追加、%2$d 件失敗</string>
+    <string name="video_fullscreen">全画面</string>
+    <string name="video_exit_fullscreen">全画面を終了</string>
+    <string name="rss_blocked_no_group">保存先のグループがありません。先にグループを選択または作成してください</string>
+    <string name="online_error_credential_lost">保存されたパスワードを復号できません（アプリデータの消去や機種変更後によく起こります）。もう一度入力してください。</string>
+    <string name="online_browse_folder_count">%1$d 個のフォルダー</string>
+    <string name="online_browse_file_count">%1$d 個のファイル</string>
+    <string name="online_browse_empty_short">空のフォルダー</string>
+    <string name="online_browse_archive_unsupported">この圧縮形式はまだ未対応です（現在は zip / cbz のみ）</string>
+    <string name="online_browse_archive_encrypted">この圧縮ファイルは暗号化されているため未対応です</string>
+    <string name="online_browse_archive_no_media">この圧縮ファイルに表示できる画像・動画がありません（分割ファイルか未対応形式の可能性）</string>
+    <string name="online_browse_archive_open_first">先に圧縮ファイルを開いて、中の画像や動画を選んでください</string>
+    <string name="online_browse_more">その他</string>
+    <string name="online_browse_select_all">すべて選択</string>
+    <string name="online_browse_select_none">選択を解除</string>
+    <string name="online_browse_view_switch">表示を切り替え</string>
+    <string name="online_browse_view_list">リスト</string>
+    <string name="online_browse_view_grid">グリッド</string>
+    <string name="sort_direction">並び順</string>
+    <string name="online_browse_retry">再試行</string>
+    <string name="online_browse_refresh_failed">更新に失敗しました：ネットワークかフォルダの有無を確認してください</string>
+    <string name="online_browse_show_hidden">隠し項目を表示</string>
+    <string name="online_netdisk_show_password">パスワードを表示</string>
+    <string name="online_netdisk_hide_password">パスワードを隠す</string>
+    <string name="online_netdisk_password_unreadable">保存済みのパスワードを読み取れません（機種変更やデータ消去）。もう一度入力してください</string>
+    <string name="online_browse_search_indexing">インデックス作成中 %1$d/%2$d フォルダー…</string>
+    <string name="online_browse_search_results_count">%1$d 件見つかりました</string>
+    <string name="online_browse_search_empty">一致する項目がありません</string>
+    <string name="a11y_service_label">壁紙切替 · 前面アプリ判定</string>
+    <string name="a11y_service_desc">「どのアプリが前面にあるか」だけを読み取ります（画面の内容は読み取りません）。ホーム画面ではフローティングボタンを表示し、他のアプリでは隠すために使います。Scene / HyperIsland / KernelSU などのシステム系ツールに対応。</string>
+    <string name="settings_blur">ぼかし</string>
+    <string name="settings_blur_hint">画像壁紙をぼかします（動画には適用されません。オン中は超解像の代わりにシャープ処理を使います）</string>
+    <string name="settings_blur_strength">ぼかしの強さ</string>
+    <string name="rss_edit_type_api">画像 API</string>
+    <string name="rss_edit_url_api">エンドポイント</string>
+    <string name="rss_edit_url_api_hint">1 行に 1 つのエンドポイント（例: https://t.alcy.cc/json?mp=4）。# で始まる行は無視されます</string>
+    <string name="rss_edit_api_categories">カテゴリ</string>
+    <string name="rss_api_category_all">すべて %1$d</string>
+    <string name="rss_api_video_item">動画</string>
+    <string name="rss_edit_limits">取得制限（空欄 = 既定値）</string>
+    <string name="rss_edit_max_per_fetch">1 回の取得数の上限</string>
+    <string name="rss_edit_max_per_fetch_hint">1 回の更新で取り込む最大件数。画像 API は既定 32</string>
+    <string name="rss_edit_keep_count">保持件数</string>
+    <string name="rss_edit_keep_count_hint">ソースごとに保持する最大件数。超えた分は古い順に削除。取得上限より小さくできません</string>
+    <string name="rss_edit_cooldown_minutes">自動更新の間隔（分）</string>
+    <string name="rss_edit_cooldown_hint">リストを開いたときの自動更新の最小間隔。0 = 制限なし</string>
+    <string name="rss_edit_limit_none">制限なし</string>
 </resources>
 

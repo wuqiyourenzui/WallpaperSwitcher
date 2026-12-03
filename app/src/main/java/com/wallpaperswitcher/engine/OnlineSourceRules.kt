@@ -29,6 +29,20 @@ object OnlineSourceRules {
         val href: String,
         val lastModifiedMs: Long,
         val sizeBytes: Long,
+        /**
+         * PROPFIND 里的 `getcontenttype`（可能为空）。
+         *
+         * 用来识别**没有扩展名的媒体**（NAS 上很常见：`DCIM/100APPLE/IMG_0001`
+         * 这种），同时也能把"扩展名像图片、其实是 HTML 错误页"的条目挡掉。
+         */
+        val contentType: String = "",
+        /**
+         * PROPFIND 的 `resourcetype` 里带 `<collection/>`。
+         *
+         * 有的服务端（PikPak 等）返回的目录 href **不带结尾斜杠**，只靠 href 判断
+         * 目录会全部落成"文件"，然后被媒体过滤掉 → 浏览界面只剩文件、看不到文件夹。
+         */
+        val isCollection: Boolean = false,
     )
 
     /** 美人图 listing card: album id + its small cover + the model label. */
@@ -288,6 +302,42 @@ object OnlineSourceRules {
     fun looksLikeWebDavDirectory(href: String): Boolean =
         href.endsWith("/") || href.substringAfterLast('/', "").isEmpty()
 
+    /** `response` 里是否出现 `<collection/>`（`resourcetype` 的目录标记）。 */
+    private fun hasCollectionType(element: Element): Boolean {
+        if (localName(element) == "collection") return true
+        val children = element.childNodes
+        for (i in 0 until children.length) {
+            val child = children.item(i) as? Element ?: continue
+            if (hasCollectionType(child)) return true
+        }
+        return false
+    }
+
+    /** 目录型 Content-Type（不同服务端写法不一）。 */
+    private val DIRECTORY_MIME_TYPES = setOf(
+        "httpd/unix-directory",
+        "inode/directory",
+        "application/x-directory",
+        "application/directory",
+    )
+
+    /**
+     * 是不是目录 —— 三条独立证据取并集。
+     *
+     * 1. href 以 `/` 结尾（规范要求，但不是所有服务端都遵守）；
+     * 2. `resourcetype` 带 `<collection/>`（PikPak 这类服务端会给这个）；
+     * 3. `getcontenttype` 是目录型 MIME（网关型 WebDAV 常见）。
+     *
+     * 只靠第 1 条时，不带结尾斜杠的目录会被当成文件，再被媒体过滤掉 →
+     * 「只显示视频、不显示文件夹」。
+     */
+    fun isWebDavDirectory(entry: WebDavEntry): Boolean {
+        if (entry.isCollection) return true
+        if (looksLikeWebDavDirectory(entry.href)) return true
+        val ct = entry.contentType.substringBefore(';').trim().lowercase()
+        return ct in DIRECTORY_MIME_TYPES
+    }
+
     // --- 美人图 (meirentu.club) HTML scraping -------------------------------------
 
     /**
@@ -459,6 +509,47 @@ object OnlineSourceRules {
      *   常常把真实类型放在 `Content-Type` 里而 URL 没有后缀（WebDAV 镜像常没有后缀）
      *   直链就是这种形态）。
      */
+    /**
+     * 目录浏览/下载的统一准入判定：**只放行图片和视频**。
+     *
+     * 以前两处各自用"扩展名白名单"，于是：
+     *  - 没有扩展名的媒体（NAS 常见）被漏掉；
+     *  - 带 `.jpg` 后缀的 HTML 错误页被当成图片下载；
+     *  - 系统垃圾文件（`.DS_Store` / `Thumbs.db` / `.nfo` …）在个别网盘上
+     *    会作为普通文件列出来。
+     * 这里一次判清楚，目录浏览和同步都走它。
+     */
+    fun isMediaEntry(
+        href: String,
+        contentType: String?,
+        includeVideos: Boolean,
+    ): Boolean {
+        if (looksLikeWebDavDirectory(href)) return false
+        val name = href.substringBefore('?').substringBefore('#').substringAfterLast('/', "")
+        if (name.isEmpty()) return false
+        val lower = name.lowercase()
+        // 系统/隐藏文件与常见非媒体垃圾：即使服务端给了 image/* 也不收。
+        if (lower.startsWith(".")) return false
+        if (lower in JUNK_FILE_NAMES) return false
+        if (lower.substringAfterLast('.', "") in JUNK_EXTENSIONS) return false
+        val ct = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        // 明确是文本/HTML/JSON 的，不看扩展名（防"错误页伪装成图片"）。
+        if (ct.startsWith("text/") || ct == "application/json" || ct == "application/xml") {
+            return false
+        }
+        return mediaExtension(name, ct.ifEmpty { null }, includeVideos) != null
+    }
+
+    /** 目录里常见的非媒体垃圾文件（小写比较）。 */
+    private val JUNK_FILE_NAMES = setOf(
+        "thumbs.db", "desktop.ini", ".ds_store",
+    )
+
+    private val JUNK_EXTENSIONS = setOf(
+        "nfo", "txt", "srt", "ass", "sub", "idx", "log", "db", "ini", "cfg", "json",
+        "xml", "html", "htm", "url", "m3u", "m3u8", "torrent", "part", "tmp", "crdownload",
+    )
+
     fun mediaExtension(url: String, contentType: String?, includeVideos: Boolean): String? {
         if (!includeVideos) return imageExtension(url, contentType)
         val ct = contentType?.substringBefore(';')?.trim()?.lowercase()
@@ -528,6 +619,8 @@ object OnlineSourceRules {
                         ?.let { parseHttpDate(it) } ?: 0L,
                     sizeBytes = firstDescendantText(element, "getcontentlength")
                         ?.toLongOrNull() ?: 0L,
+                    contentType = firstDescendantText(element, "getcontenttype").orEmpty(),
+                    isCollection = hasCollectionType(element),
                 )
             )
             return

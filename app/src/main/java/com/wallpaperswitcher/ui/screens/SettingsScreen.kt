@@ -1,5 +1,7 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiButton
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -53,6 +55,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.wallpaperswitcher.ui.theme.HiDims
 import com.wallpaperswitcher.ui.theme.LocalAccentColor
 import com.wallpaperswitcher.ui.theme.hiPressScale
 
@@ -94,23 +97,10 @@ fun SettingsScreen(
     // tab transition animation was still running (the 首页↔设置 stutter). One
     // combined flow = one emission = one recomposition per settings change.
     val settingsUiState by viewModel.settingsUiState.collectAsStateWithLifecycle()
-    // 订阅下载目录：默认应用私有目录，也可以选相册/文件管理器可见的文件夹。
+    // 下载目录：订阅导入和网盘下载共用这一个设置（空 = 各自用应用私有目录）。
     var rssDownloadDir by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { rssDownloadDir = viewModel.rssDownloadDirValue() }
     val rssDirPickerContext = LocalContext.current
-    // 网盘下载位置（独立键，与订阅目录分开）。
-    var webdavDownloadDir by remember { mutableStateOf("") }
-    LaunchedEffect(Unit) { webdavDownloadDir = viewModel.webdavDownloadDirValue() }
-    val webdavDirPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            com.wallpaperswitcher.engine.OnlineDownloadDir.persist(rssDirPickerContext, uri)
-            val value = uri.toString()
-            webdavDownloadDir = value
-            viewModel.setWebdavDownloadDir(value)
-        }
-    }
     val rssDirPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri: Uri? ->
@@ -180,26 +170,24 @@ fun SettingsScreen(
     // LazyColumn：设置页有 8 个分区，原来 Column+verticalScroll 会一次性组合全部行；
     // 换成懒列表后只组合可见的两三屏，进设置页首帧更轻。
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+        modifier = Modifier.fillMaxSize(),
         state = scrollState,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        // 顶部留白与 WebDAV 页对齐（那一页是 Column 的 padding(16.dp)）：
+        // 两页的"标题 → 第一个分区"距离一致，不再一边贴一边空。
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = HiDims.PageHorizontal,
+            end = HiDims.PageHorizontal,
+            top = 16.dp,
+            bottom = 24.dp,
+        ),
+        // 分区之间的间距就靠这一处控制（以前是 8dp 行距 + 额外的 20dp Spacer = 36dp）。
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
-        // Global wallpaper settings
-        }
-        item {
         // ==== 设置主界面 = 入口列表 ====
-        }
+        // 每一项设置进自己的页面（见 SettingsPageScaffold）：主界面一眼看完，
+        // 不用滚过上千行；每个设置项也各有自己的返回栈位置。
         item {
-        // 每一项设置进自己的页面（见 SettingsPageScaffold）：主界面一眼看完，不用
-        }
-        item {
-        // 滚过上千行；每个设置项也各有自己的返回栈位置。
-        }
-        item {
-        SettingsSection(title = stringResource(R.string.title_settings)) {
+        SettingsSection(title = stringResource(R.string.settings_section_wallpaper)) {
             SettingsPageEntry(
                 icon = Icons.Outlined.Wallpaper,
                 title = stringResource(R.string.settings_page_wallpaper),
@@ -220,19 +208,15 @@ fun SettingsScreen(
                 subtitle = stringResource(R.string.settings_page_button_desc),
                 onClick = { onOpenScreen(com.wallpaperswitcher.ui.Screen.ButtonAppearance) },
             )
-            Divider(modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        }
+        item {
+        SettingsSection(title = stringResource(R.string.settings_section_media)) {
             SettingsPageEntry(
                 icon = Icons.Outlined.FolderOpen,
                 title = stringResource(R.string.settings_page_scan),
                 subtitle = stringResource(R.string.settings_page_scan_desc),
                 onClick = { onOpenScreen(com.wallpaperswitcher.ui.Screen.FolderScan) },
-            )
-            Divider(modifier = Modifier.padding(horizontal = 16.dp))
-            SettingsPageEntry(
-                icon = Icons.Outlined.Palette,
-                title = stringResource(R.string.settings_page_appearance),
-                subtitle = stringResource(R.string.settings_page_appearance_desc),
-                onClick = { onOpenScreen(com.wallpaperswitcher.ui.Screen.Appearance) },
             )
             Divider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsPageEntry(
@@ -248,6 +232,16 @@ fun SettingsScreen(
                 subtitle = stringResource(R.string.settings_page_storage_desc),
                 onClick = { onOpenScreen(com.wallpaperswitcher.ui.Screen.Storage) },
             )
+        }
+        }
+        item {
+        SettingsSection(title = stringResource(R.string.settings_section_app)) {
+            SettingsPageEntry(
+                icon = Icons.Outlined.Palette,
+                title = stringResource(R.string.settings_page_appearance),
+                subtitle = stringResource(R.string.settings_page_appearance_desc),
+                onClick = { onOpenScreen(com.wallpaperswitcher.ui.Screen.Appearance) },
+            )
             Divider(modifier = Modifier.padding(horizontal = 16.dp))
             SettingsPageEntry(
                 icon = Icons.Outlined.Checklist,
@@ -258,68 +252,7 @@ fun SettingsScreen(
         }
         }
         item {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        }
-        item {
-        // 网盘下载位置：与订阅目录分开（各一个键），样式与订阅目录一致。
-        }
-        item {
-        SettingsSection(title = stringResource(R.string.settings_webdav_download_dir)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { webdavDirPicker.launch(null) }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    Icons.Outlined.CloudDownload,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(24.dp),
-                )
-                Spacer(modifier = Modifier.width(16.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.settings_webdav_download_dir),
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    Text(
-                        text = if (webdavDownloadDir.isBlank()) {
-                            stringResource(R.string.settings_webdav_download_dir_default)
-                        } else {
-                            com.wallpaperswitcher.engine.OnlineDownloadDir
-                                .displayName(webdavDownloadDir)
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (webdavDownloadDir.isNotBlank()) {
-                Divider(modifier = Modifier.padding(horizontal = 16.dp))
-                Text(
-                    text = stringResource(R.string.settings_webdav_download_dir_reset),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            webdavDownloadDir = ""
-                            viewModel.setWebdavDownloadDir("")
-                        }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                )
-            }
-        }
-        }
-        item {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        }
-        item {
-        // 订阅下载目录：原来混在「文件自动扫描」里（与扫描无关），单独成组。
+        // 下载目录（订阅 + 网盘共用这一个）：空 = 各自用应用私有目录。
         }
         item {
         SettingsSection(title = stringResource(R.string.settings_rss_download_dir)) {
@@ -370,10 +303,6 @@ fun SettingsScreen(
                 )
             }
         }
-        }
-        item {
-        Spacer(modifier = Modifier.height(8.dp))
-
         }
         item {
         // 配置导出 / 导入：分组 + 壁纸设置一次性导出成一个 JSON 文件。
@@ -537,10 +466,6 @@ fun SettingsScreen(
         }
         }
         item {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        }
-        item {
         SettingsSection(title = stringResource(R.string.settings_section_logs)) {
             val context = androidx.compose.ui.platform.LocalContext.current
             val scope = rememberCoroutineScope()
@@ -638,7 +563,14 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilledTonalButton(
+                    HiButton(
+                        text = if (exporting) {
+                            stringResource(R.string.action_exporting)
+                        } else {
+                            stringResource(R.string.action_export_share)
+                        },
+                        icon = Icons.Filled.Share,
+                        cornerRadius = 14.dp,
                         enabled = !exporting,
                         onClick = {
                             exporting = true
@@ -661,12 +593,11 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    ) {
-                        Icon(Icons.Filled.Share, null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (exporting) stringResource(R.string.action_exporting) else stringResource(R.string.action_export_share))
-                    }
-                    OutlinedButton(
+                    )
+                    HiButton(
+                        text = stringResource(R.string.action_clear_logs),
+                        icon = Icons.Filled.DeleteSweep,
+                        cornerRadius = 14.dp,
                         onClick = {
                             com.wallpaperswitcher.util.AppLog.clear()
                             android.widget.Toast.makeText(
@@ -674,15 +605,14 @@ fun SettingsScreen(
                                 context.getString(R.string.toast_log_cleared),
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
-                        }
-                    ) {
-                        Icon(Icons.Filled.DeleteSweep, null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.action_clear_logs))
-                    }
+                        },
+                    )
                 }
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedButton(
+                Spacer(modifier = Modifier.height(HiDims.SectionGap))
+                HiButton(
+                    text = stringResource(R.string.action_save_to_phone),
+                    icon = Icons.Filled.SaveAlt,
+                    cornerRadius = 14.dp,
                     enabled = !exporting,
                     onClick = {
                         exporting = true
@@ -714,18 +644,10 @@ fun SettingsScreen(
                             }
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Filled.SaveAlt, null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_save_to_phone))
-                }
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
-        }
-        item {
-        Spacer(modifier = Modifier.height(8.dp))
-
         }
         item {
         // Usage guide
@@ -757,17 +679,19 @@ fun SettingsScreen(
         }
         }
         item {
-        Spacer(modifier = Modifier.height(8.dp))
-
-        }
-        item {
         // About
         }
         item {
         SettingsSection(title = stringResource(R.string.settings_section_about)) {
             SettingsInfoItem(
                 icon = Icons.Outlined.Info,
-                title = stringResource(R.string.about_version),
+                // 版本号**从安装包里读**，不再写死：以前这里固定写着 v1.1，
+                // 版本升到 1.2 之后设置页还显示 v1.1（用户报告）。
+                // 显示成 "V1.2" 的形式（大写 V，与用户要求一致）。
+                title = stringResource(
+                    R.string.about_version,
+                    "V" + appVersionName(),
+                ),
                 subtitle = stringResource(R.string.about_desc)
             )
         }
@@ -876,46 +800,32 @@ fun SettingsClickableItem(
     title: String,
     onClick: () -> Unit,
     subtitle: String? = null,
+    /** 箭头前的额外操作（例如来源行的「编辑」）；null = 只有箭头。 */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
-    // 按压反馈用的 interactionSource（与下面 clickable 共用）。
-    val rowInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            // 与卡片一致的按压反馈（设置项按下轻微收缩，松手弹簧回弹）。
-            .hiPressScale(rowInteraction, pressedScale = 0.985f)
-            .clickable(
-                interactionSource = rowInteraction,
-                indication = LocalIndication.current,
-                onClick = onClick,
+    // Miuix 的 BasicComponent 就是 MIUI 设置行：左图标 + 标题/副标题 + 右侧动作，
+    // 行高、内边距、按压反馈、深浅色都由库统一处理。
+    top.yukonga.miuix.kmp.basic.BasicComponent(
+        title = title,
+        summary = subtitle?.takeIf { it.isNotBlank() },
+        leftAction = {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.size(24.dp),
             )
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp),
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-        Icon(
-            Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
+        },
+        rightActions = {
+            trailing?.invoke()
+            Icon(
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
+                contentDescription = null,
+                tint = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        },
+        onClick = onClick,
+    )
 }
 
 /** 设置主界面里"点一下进子页"的一行：图标 + 标题 + 副标题 + 箭头。 */
@@ -930,7 +840,7 @@ private fun SettingsPageEntry(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -969,7 +879,7 @@ fun AutoScanIntervalDialog(
         12L * 60 * 60 * 1000 to stringResource(R.string.duration_12h),
         24L * 60 * 60 * 1000 to stringResource(R.string.duration_24h)
     )
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_auto_scan_interval)) },
         text = {
@@ -1001,38 +911,24 @@ fun SettingsSection(
     title: String,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    // Miuix 的分区：SmallTitle 是 MIUI 那种小标题，Card 是圆角分组容器。
     Column {
-        Row(
-            modifier = Modifier.padding(start = 16.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // 标题前的短强调条
-            Box(
-                modifier = Modifier
-                .size(width = 4.dp, height = 14.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(LocalAccentColor.current)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge,
-                color = LocalAccentColor.current,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        // 标题缩进对齐卡片左边缘：Miuix 的 SmallTitle 默认是 28dp，比卡片（0）和
+        // 行内容（16dp）都更靠右，看起来像没对齐；这里压到 PageHorizontal。
+        top.yukonga.miuix.kmp.basic.SmallTitle(
+            text = title,
+            insideMargin = androidx.compose.ui.unit.DpSize(
+                com.wallpaperswitcher.ui.theme.HiDims.PageHorizontal,
+                6.dp,
             ),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
+        )
+        top.yukonga.miuix.kmp.basic.Card(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 16.dp,
+            // 页面是浅灰，卡片用纯白才有层次（Miuix 默认 surfaceVariant 会和底色糊在一起）。
+            color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surface,
         ) {
-            Column(content = content)
+            content()
         }
     }
 }
@@ -1047,34 +943,31 @@ fun SettingsSwitchItem(
     /** false = 置灰不可点（依赖项没开时用，例如"播完再切"依赖循环播放）。 */
     enabled: Boolean = true,
 ) {
-    Row(
-        modifier = Modifier
-        .fillMaxWidth()
-        .clickable(enabled = enabled) { onCheckedChange(!checked) }
-        // 12dp instead of 16: the rows were ~10% taller than they needed to
-        // be, and this screen has ~25 of them (a full extra screen of
-        // scrolling). Icons and touch targets are unchanged.
-        .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = if (checked) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+    top.yukonga.miuix.kmp.basic.BasicComponent(
+        title = title,
+        summary = subtitle.takeIf { it.isNotBlank() },
+        leftAction = {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (checked) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurfaceVariantSummary
+                },
+                modifier = Modifier.size(24.dp),
             )
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
-    }
+        },
+        rightActions = {
+            top.yukonga.miuix.kmp.basic.Switch(
+                checked = checked,
+                onCheckedChange = onCheckedChange,
+                enabled = enabled,
+            )
+        },
+        onClick = { onCheckedChange(!checked) },
+        enabled = enabled,
+    )
 }
 
 @Composable
@@ -1083,30 +976,18 @@ fun SettingsInfoItem(
     title: String,
     subtitle: String
 ) {
-    Row(
-        modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        Icon(
-            icon,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
-        )
-        Spacer(modifier = Modifier.width(16.dp))
-        Column {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                lineHeight = MaterialTheme.typography.bodySmall.lineHeight
+    top.yukonga.miuix.kmp.basic.BasicComponent(
+        title = title,
+        summary = subtitle.takeIf { it.isNotBlank() },
+        leftAction = {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                modifier = Modifier.size(24.dp),
             )
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -1131,7 +1012,7 @@ fun IntervalPickerDialog(
     var customValue by remember { mutableStateOf("") }
     val scrollState = rememberScrollState()
 
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.settings_switch_interval)) },
         text = {
@@ -1169,17 +1050,18 @@ fun IntervalPickerDialog(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    FilledTonalButton(
+                    HiButton(
+                        text = stringResource(R.string.action_ok),
                         onClick = {
                             val seconds = customValue.toLongOrNull() ?: 0L
                             if (seconds >= 10) {
                                 onSelect(seconds * 1000L)
                             }
                         },
-                        enabled = (customValue.toLongOrNull() ?: 0L) >= 10
-                    ) {
-                        Text(stringResource(R.string.action_ok))
-                    }
+                        submit = true,
+                        enabled = (customValue.toLongOrNull() ?: 0L) >= 10,
+                        cornerRadius = 14.dp,
+                    )
                 }
                 Text(
                     stringResource(R.string.interval_min_10s),
@@ -1209,10 +1091,10 @@ fun SettingsOptionChip(
     onClick: () -> Unit,
     label: String
 ) {
-    androidx.compose.material3.FilterChip(
+    com.wallpaperswitcher.ui.theme.HiChip(
         selected = selected,
+        label = label,
         onClick = onClick,
-        label = { Text(label, maxLines = 1) },
     )
 }
 
@@ -1317,7 +1199,7 @@ fun LanguagePickerDialog(
     onDismiss: () -> Unit,
     onSelect: (String) -> Unit
 ) {
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.language_picker_title)) },
         text = {
@@ -1344,6 +1226,23 @@ fun LanguagePickerDialog(
             TextButton(onClick = onDismiss) { Text(stringResource(android.R.string.cancel)) }
         }
     )
+}
+
+/**
+ * 当前安装包的版本名（`build.gradle` 里的 versionName，例如 `1.2`）。
+ * 读不到时返回 `-`，绝不抛异常 —— 设置页不该因为版本号读失败而崩溃。
+ */
+@Composable
+private fun appVersionName(): String {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    return androidx.compose.runtime.remember(context) {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                ?: "-"
+        } catch (_: Throwable) {
+            "-"
+        }
+    } ?: "-"
 }
 
 @Composable

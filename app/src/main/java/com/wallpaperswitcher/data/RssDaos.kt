@@ -145,7 +145,18 @@ interface RssArticleDao {
     @Query("DELETE FROM rss_articles WHERE sourceId = :sourceId")
     suspend fun deleteBySource(sourceId: Long)
 
-    /** Drop every cached article (used once per app start). */
-    @Query("DELETE FROM rss_articles")
-    suspend fun deleteAll()
+    /**
+     * 启动时的缓存维护：只丢掉「很久没更新过」的文章，保留最近的列表缓存。
+     *
+     * 以前这里是 `deleteAll()`（**每次冷启动全清**）：用户每次重开 App 进订阅，
+     * 缓存都是空的，只能干等一次网络抓取（实测 4–6 秒，源站慢时更久）——
+     * 这就是「订阅源内容加载慢」的直接原因。列表本来就是缓存优先
+     * （RssEnterPlan），保留缓存后进源即刻有内容，刷新在后台跑。
+     */
+    @Query("DELETE FROM rss_articles WHERE fetchedAt < :cutoff")
+    suspend fun deleteFetchedBefore(cutoff: Long): Int
+
+    /** 缓存行数：启动维护时写进日志，便于核对保留/清理了多少。 */
+    @Query("SELECT COUNT(*) FROM rss_articles")
+    suspend fun countAll(): Int
 }

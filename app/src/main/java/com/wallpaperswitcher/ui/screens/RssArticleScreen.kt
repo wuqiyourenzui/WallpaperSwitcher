@@ -56,6 +56,18 @@ fun RssArticleScreen(
             ""
         }
         val decided = when {
+            // 图片 API 源：条目本身就是一条媒体直链，loadRssArticleContent 对这类源
+            // 直接返回空正文 + 一条链接。先判它，否则会落到下面的"空正文 → 浏览器"
+            // 分支，用户点进条目只能看到"用系统浏览器打开"（真机复现）。
+            //
+            // 按**链接扩展名**分图片/视频：栗次元的 acg 分类返回 mp4（单条可达
+            // 16MB），这类条目要走原生播放器，而不是图片选择页。
+            source?.type == RssSource.TYPE_IMAGE_API ->
+                if (com.wallpaperswitcher.engine.ImageApiRules.isVideoUrl(article.link)) {
+                    ArticleMode.VIDEO
+                } else {
+                    ArticleMode.IMAGE
+                }
             // 空正文 = 没抓到内容（网页源 / 被 CDN 挡回来）：交给浏览器，
             // 用户在网页里至少能看到文章本身 —— 真机上一堆 `image article (0B)`
             // 就是这么来的（规则脚本跟我们的引擎不兼容，或站点回挑战页）。
@@ -86,6 +98,14 @@ fun RssArticleScreen(
             viewModel = viewModel,
             article = article,
             onCancel = onBack,
+            // 图片 API 源的视频条目本身就是可播地址（acg/*.mp4）：
+            // 直接把它当"已解析出的流"，省掉一次网页嗅探（那颗直链当成
+            // 网页去嗅探只会白白多等几秒，真机日志里的 `video article (0B)`）。
+            directStream = if (source?.type == RssSource.TYPE_IMAGE_API) {
+                article.link to emptyMap()
+            } else {
+                null
+            },
         )
 
         ArticleMode.IMAGE -> RssImageScreen(

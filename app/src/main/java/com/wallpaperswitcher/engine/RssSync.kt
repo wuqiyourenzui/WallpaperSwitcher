@@ -3,6 +3,7 @@ package com.wallpaperswitcher.engine
 import android.content.Context
 import com.wallpaperswitcher.data.AppDatabase
 import com.wallpaperswitcher.data.RssArticle
+import com.wallpaperswitcher.data.RssSource
 import com.wallpaperswitcher.util.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -23,9 +24,85 @@ object RssSync {
      * both have to be large enough for several pages to coexist.
      */
     const val KEEP_PER_SOURCE = com.wallpaperswitcher.data.LIST_LIMIT
+
+    /**
+     * 图片 API 源每次抓取的**上限**（所有端点合计）。
+     *
+     * 这类接口每次返回随机图，没有"翻页到底"这回事：不设上限的话，用户每进一次
+     * 列表就会多抓一轮（14 个端点 × N 条），条目无休止增长，列表也越滚越长。
+     * 32 条 ≈ 两屏多一点，够看、也够挑。
+     */
+    const val IMAGE_API_MAX_PER_FETCH = 32
+
+    /** 图片 API 源每个源最多保留多少条（超出按发布时间丢弃最旧的）。 */
+    const val IMAGE_API_KEEP_PER_SOURCE = 64
+
+    /**
+     * 图片 API 源的自动刷新最小间隔。
+     *
+     * 进入列表时本来就会触发一次后台刷新（[RssController.launchRefreshRss]）——
+     * 对随机图接口来说，每进一次刷一次就等于"不断更新、没有限制"（用户反馈）。
+     * 冷却期内进入列表只渲染缓存，不再打接口。
+     */
+    const val IMAGE_API_MIN_REFRESH_INTERVAL_MS = 10 * 60 * 1000L
+
+    /** 现在能不能给这个源抓一次（纯函数，单测覆盖）。 */
+    fun canAutoRefresh(
+        source: com.wallpaperswitcher.data.RssSource,
+        nowMs: Long,
+    ): Boolean {
+        if (source.lastFetchAt <= 0L) return true
+        val cooldown = com.wallpaperswitcher.engine.ImageApiRules.cooldownMs(
+            source.refreshCooldownMinutes,
+            defaultCooldownMs(source.type),
+        )
+        return nowMs - source.lastFetchAt >= cooldown
+    }
+
+    /** 该类型源的默认刷新冷却（分钟字段 = 0 时用它）。 */
+    fun defaultCooldownMs(sourceType: Int): Long =
+        if (sourceType == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) {
+            IMAGE_API_MIN_REFRESH_INTERVAL_MS
+        } else {
+            // 普通源：进入列表时会自动刷新一次，原来就没有冷却；保持 0。
+            0L
+        }
+
+    /**
+     * 这个源这一轮最多入多少条。
+     *
+     * 图片 API 的默认上限是 [IMAGE_API_MAX_PER_FETCH]（随机图接口没有"翻到底"）；
+     * 其它源默认不额外限制（null）。源上填了 `maxPerFetch` 就以用户为准。
+     */
+    fun perFetchCap(source: com.wallpaperswitcher.data.RssSource): Int? {
+        val default = if (source.type == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) {
+            IMAGE_API_MAX_PER_FETCH
+        } else {
+            0
+        }
+        val effective = com.wallpaperswitcher.engine.ImageApiRules.maxPerFetch(
+            source.maxPerFetch, default,
+        )
+        return if (effective > 0) effective else null
+    }
+
+    /** 该源保留多少条。 */
+    fun keepCount(source: com.wallpaperswitcher.data.RssSource): Int {
+        val defaultKeep = if (source.type == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) {
+            IMAGE_API_KEEP_PER_SOURCE
+        } else {
+            KEEP_PER_SOURCE
+        }
+        val perFetch = perFetchCap(source) ?: 0
+        return com.wallpaperswitcher.engine.ImageApiRules.keepCount(
+            source.keepCount, perFetch.coerceAtLeast(1), defaultKeep,
+        )
+    }
     /** Pages fetched when (re)loading a source / when the user scrolls further. */
     private const val INITIAL_PAGES = 2
-    private const val LOAD_MORE_PAGES = 2
+    // 1 页：每页 30 条，源站一页 4–6 秒；抓 2 页要等两倍时间才看见第一批内容。
+    // 滑到底再点一次就是了，先出来更重要。
+    private const val LOAD_MORE_PAGES = 1
     /**
      * Marker stored at the head of every cached article body. Versions before
      * this could cache a partial gallery (5-12 images); bumping the marker makes
@@ -73,6 +150,16 @@ object RssSync {
                 db.rssSourceDao().getById(article.sourceId)
             } catch (_: Throwable) {
                 null
+            }
+            // 图片 API 源：条目本身就是一张图的直链，抓文章页没有意义
+            // （对 .webp/.mp4 直链发 GET 只会把图片本体拉下来当 HTML 解析）。
+            if (source?.type == RssSource.TYPE_IMAGE_API) {
+                val url = article.imageUrl.ifBlank { article.link }
+                return@withContext ArticleContent(
+                    html = "",
+                    images = if (url.isBlank()) emptyList() else listOf(url),
+                    pageHtml = "",
+                )
             }
             val rules = source?.let {
                 com.wallpaperswitcher.engine.legado.LegadoRss.rulesFor(it)
@@ -242,7 +329,12 @@ object RssSync {
                     startCursor = null,
                     maxPages = initialPages.coerceAtLeast(1),
                 )
-                val parsed = page.articles
+                // 图片 API 源：这一轮只入前 IMAGE_API_MAX_PER_FETCH 条。
+                // 随机图接口没有"翻页到底"，不截断的话条目会无休止增长。
+                val parsedLimited = perFetchCap(source)
+                    ?.let { cap -> page.articles.take(cap) }
+                    ?: page.articles
+                val parsed = parsedLimited
                 val existingRead = existingReadIds(db, sourceId)
                 val existingIds = try {
                     db.rssArticleDao().getGuids(sourceId).toHashSet()
@@ -257,7 +349,9 @@ object RssSync {
                     System.currentTimeMillis(),
                 )
                 if (rows.isNotEmpty()) db.rssArticleDao().insertAll(rows)
-                db.rssArticleDao().prune(sourceId, KEEP_PER_SOURCE)
+                // 图片 API 源：保留条数单独收紧（随机图接口没有"翻到底"的概念，
+                // 用 feed 的 1000 条上限会让列表无限增长）。
+                db.rssArticleDao().prune(sourceId, keepCount(source))
                 com.wallpaperswitcher.engine.legado.RssPaging
                     .setCursor(context, sourceId, page.nextCursor)
                 val added = rows.count { it.guid !in existingIds }

@@ -111,6 +111,31 @@ class WallpaperSwitchService : Service() {
      * consumed, so leaving the app switches immediately (catch-up).
      */
     @Volatile private var homeAppHiddenIdleAnnounced = false
+
+    /**
+     * 本次"壁纸被盖住"期间，切那一张的门票。
+     *
+     * 用户需求：不管盖住壁纸的是我们自己的 App 还是酷安/微信，**到点切一张就停**；
+     * 回到桌面时复位，下次被盖住还能切一张。CAS 是必须的：日志实测两个 timer
+     * 协程会同时越过循环开头的判断，只放行一个才不会变成"一直在切"。
+     */
+    private val coveredSwitchTaken = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** "壁纸被盖住 → 定时器 idle" 是否已经记过一行（5s 轮询里只打一次）。 */
+    @Volatile private var coveredIdleAnnounced = false
+
+    /** 上一次明确判定"壁纸被盖住"（查不到前台包名时沿用这个值，见 wallpaperVisibility）。 */
+    @Volatile private var coveredSinceLastVisible = false
+
+    /** 连续多少次判定"壁纸可见"（>=2 才复位门票，挡住 UsageStats 的单拍误判）。 */
+    @Volatile private var visibleStreak = 0
+
+    /** "被盖住期间"最后一次切换的时刻（毫秒），30 秒硬闸用。 */
+    @Volatile private var coveredLastSwitchAtMs = 0L
+
+    /** 被盖住期间切过一张后，至少这么长时间内不再接受切换。 */
+    private val coveredHardGuardMs = 30_000L
+
     // A single transient empty read (e.g. while the DB is being migrated or a
     // folder import replaced groups) must never kill the timer and flip the
     // toggle off silently; only stop after several consecutive empty checks.
@@ -187,9 +212,12 @@ class WallpaperSwitchService : Service() {
                             db.groupScheduleDao().reanchorAll(now)
                         } catch (e: Exception) {
                             AppLog.w(TAG, "screen-on re-anchor failed: ${e.javaClass.simpleName}")
+                        } finally {
+                            // 先落库再重启循环：否则新循环可能读到旧锚点，
+                            // 把过期 tick 当成 catch-up 立刻切一张。
+                            startSwitchLoop()
                         }
                     }
-                    startSwitchLoop()
                 }
             }
         }
@@ -217,14 +245,21 @@ class WallpaperSwitchService : Service() {
         // pass FOREGROUND_SERVICE_TYPE_SPECIAL_USE on API 29+ instead of relying on
         // the manifest-declared type (avoids MissingForegroundServiceTypeException
         // on strict/OEM builds).
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                createNotification(),
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, createNotification())
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    createNotification(),
+                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, createNotification())
+            }
+        } catch (e: Exception) {
+            // Android 12+ 后台启动限制 / OEM 严格模式会直接抛，不能让它杀进程。
+            AppLog.e(TAG, "startForeground failed", e)
+            stopSelf()
+            return START_NOT_STICKY
         }
         running = true
         activeInstance = this
@@ -305,7 +340,7 @@ class WallpaperSwitchService : Service() {
                     }
                     // The lock timer is independent: keep the service (and the
                     // lock loop) alive while it still has work to do.
-                    if (!db.settingsDao().getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)) {
+                    if (!db.settingsDao().getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)) {
                         stopSelf()
                     }
                     return
@@ -330,19 +365,47 @@ class WallpaperSwitchService : Service() {
                 // 按正常间隔轮换。这里的 5s 等待只是兜底（Activity 被杀 / 回调丢失）。
                 //
                 // 锁屏跟随动态壁纸（见 enforceSlotsLocked），不再有独立的锁屏循环。
-                val appInForeground = LiveWallpaperService.isAppForeground()
-                if (SwitchPicking.shouldIdleWhileAppInForeground(appInForeground)) {
-                    if (!homeAppHiddenIdleAnnounced) {
-                        homeAppHiddenIdleAnnounced = true
-                        AppLog.d(
-                            TAG,
-                            "App in foreground: home timer idle (no switch while the app is open)"
-                        )
+                // 用户需求（2026-11-21）：**进应用后到点的第一下照常切**，切过这一张
+                // 之后本次前台期间不再切；离开应用时复位，下次进来又能切一张。
+                //
+                // 旧行为是"前台一次都不切"（tick 不消耗，离开时补切一张），用户实测
+                // 后明确要"进来后切一张再停"。之后的 tick 仍 idle：应用盖着壁纸，
+                // 再切只是白解码（静态模式还有编码 + 写系统壁纸）。
+                // 用户需求（2026-11-21 最终版）：**壁纸被任何界面盖住时**
+                // （我们自己的 App、酷安、微信、全屏视频……），本次"被盖住"期间
+                // **只切一张**，之后 idle；桌面可见时按正常间隔切。
+                //
+                // 盖住期间切的那一张，正好是用户回到桌面时看到的那张；再多切就只是
+                // 白解码（静态模式还要叠加 JPEG 编码 + 写系统壁纸）。tick 不消耗，
+                // 回到桌面时若已过期会立刻补一张。
+                //
+                // 锁屏跟随动态壁纸（见 enforceSlotsLocked），不再有独立的锁屏循环。
+                // 用户需求（2026-11-21，按实测反馈收敛到最终版）：
+                //  - **桌面 / 酷安 / 微信等任何别的应用在前台**：照常按间隔切
+                //    （回桌面能看到新图，这也是用户要的）；
+                //  - **只有壁纸 App 自己在前台**时，本次前台只切一张，之后 idle
+                //    （应用盖着壁纸，再切只是白解码）。
+                //
+                // 中间试过"别的应用也算被盖住 → 只切一张"，用户实测后否掉了：
+                // 酷安里到点不切，回桌面还是旧图。
+                if (LiveWallpaperService.isAppForeground()) {
+                    if (coveredSwitchTaken.get()) {
+                        if (!coveredIdleAnnounced) {
+                            coveredIdleAnnounced = true
+                            AppLog.d(
+                                TAG,
+                                "App in foreground: home timer idle " +
+                                    "(already switched once this visit)"
+                            )
+                        }
+                        delay(HOME_APP_HIDDEN_RECHECK_MS)
+                        continue
                     }
-                    delay(HOME_APP_HIDDEN_RECHECK_MS)
-                    continue
+                } else {
+                    // 离开应用（回桌面或去了别的应用）：退票，下一次前台还能切一张。
+                    coveredSwitchTaken.set(false)
+                    coveredIdleAnnounced = false
                 }
-                homeAppHiddenIdleAnnounced = false
 
                 // A1 (target screen must be visible): only the STATIC write is
                 // worth gating on visibility. It decodes a full-resolution image,
@@ -378,13 +441,11 @@ class WallpaperSwitchService : Service() {
                     consecutiveEmptyGroupChecks++
                     if (consecutiveEmptyGroupChecks >= EMPTY_GROUP_STOP_THRESHOLD) {
                         AppLog.d(TAG, "No enabled groups for $consecutiveEmptyGroupChecks checks, stopping service")
-                        // Sync the toggle so the UI reflects the stopped state.
-                        db.settingsDao().setBool(SettingsKeys.SERVICE_ENABLED, false)
                         // The lock timer is independent: when it is still on,
                         // keep the service alive and let the lock loop idle -
                         // stopping here killed a lock-only timer while its
                         // toggle (and the UI's "锁屏运行中") still said it runs.
-                        if (!db.settingsDao().getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)) {
+                        if (!db.settingsDao().getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)) {
                             stopSelf()
                         }
                         return
@@ -539,7 +600,18 @@ class WallpaperSwitchService : Service() {
                 // and switch twice in a row.
                 val tickAt = System.currentTimeMillis()
                 withContext(NonCancellable) { claimTick(db, dao, tick, WallpaperTarget.SLOT_HOME, SettingsKeys.TIMER_LAST_SWITCH_WALL_MS, tickAt) }
-                if (!sendSwitch(LiveWallpaperService.SOURCE_TIMER, tick.groupId)) {
+                // 抢占"本次被盖住的那一张"：CAS 失败说明另一个 timer 协程刚抢到
+                // （或这一轮之前已经切过）—— 作废这一拍。
+                if (LiveWallpaperService.isAppForeground() &&
+                    !coveredSwitchTaken.compareAndSet(false, true)
+                ) {
+                    delay(HOME_APP_HIDDEN_RECHECK_MS)
+                    continue
+                }
+                val dispatched = sendSwitch(LiveWallpaperService.SOURCE_TIMER, tick.groupId)
+                if (!dispatched) {
+                    // 没切成（屏幕刚好灭了）：把门票退回去。
+                    coveredSwitchTaken.set(false)
                     // The screen turned off between the check and the dispatch.
                     // Put the anchor back so the tick (and its catch-up) stays
                     // pending for the next screen-on instead of being consumed.
@@ -852,7 +924,7 @@ class WallpaperSwitchService : Service() {
             try {
                 val db = AppDatabase.getInstance(applicationContext)
                 val dao = db.settingsDao()
-                if (!dao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)) {
+                if (!dao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)) {
                     AppLog.d(TAG, "Lock timer disabled, stopping lock loop")
                     // Stop the whole service when the home timer is off too:
                     // nothing needs it anymore.
@@ -863,10 +935,10 @@ class WallpaperSwitchService : Service() {
                 }
                 // Screen off / locked: pause as well. A sleeping device does not
                 // run user-space timers (no wakelock, the CPU suspends), so a tick
-                // due while locked cannot fire anyway - it would only be replayed
-                // as a catch-up on screen-on. Stopping the loop makes "nothing
-                // runs while locked" explicit, and the anchor is restarted on
-                // screen-on so the locked time does not count either.
+                // due while locked cannot fire anyway - it is replayed as a
+                // catch-up on screen-on. Stopping the loop makes "nothing runs
+                // while locked" explicit; the anchor is left alone, so the locked
+                // time counts towards the interval.
                 val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
                 if (pm?.isInteractive != true) {
                     AppLog.d(TAG, "Screen not interactive, pausing lock timer")
@@ -1108,6 +1180,37 @@ class WallpaperSwitchService : Service() {
         }
         AppLog.w(TAG, "Live surface not ready after ${waited}ms")
         return false
+    }
+
+    /**
+     * 壁纸此刻对用户是否可见：`true` 桌面/本应用在前台，`false` 被别的应用盖住，
+     * `null` 查不到（没给"使用情况访问"权限 / 事件流空）。
+     *
+     * **null 必须和 false 区分开**：以前把"查不到"当成"可见"，于是酷安前台时
+     * 偶尔一次查询为空就把"本次已切过"的门票复位，定时器又切一张（实测 23:40:33
+     * 多切了一次）。调用方遇到 null 应当**保持上一次的状态**。
+     */
+    private fun wallpaperVisibility(): Boolean? {
+        // ① 引擎在跑：用它自己的可见性判定。这是最准的信号 —— 酷安/微信前台时
+        //    UsageStats 的增量查询偶尔会把缓存的 launcher 报上来（实测导致"被盖住
+        //    期间又切一张"），而引擎的 powerSaveMode 由系统 surface 可见性驱动，
+        //    不受事件流影响。
+        LiveWallpaperService.isWallpaperVisibleNow()?.let { return it }
+        // ② 静态壁纸模式：退回 UsageStats。
+        val top = try {
+            com.wallpaperswitcher.engine.LauncherForeground
+                .topForegroundPackage(applicationContext)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        if (top == packageName) return true
+        val launcher = try {
+            com.wallpaperswitcher.engine.LauncherForeground
+                .launcherPackage(applicationContext)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        return top == launcher
     }
 
     /**
@@ -1368,7 +1471,7 @@ class WallpaperSwitchService : Service() {
          * measurable next to the wallpaper write it avoids every interval, and
          * it keeps lock switching alive on ROMs that do not deliver
          * ACTION_SCREEN_ON reliably. The screen-on receiver restarts the loop
-         * (and its interval) anyway, so this is only a safety net.
+         * (and re-anchors it to "now") anyway, so this is only a safety net.
          */
         private const val LOCK_HIDDEN_RECHECK_MS = 60_000L
         // While the system live-wallpaper dialog is open both loops hold the
@@ -1607,7 +1710,7 @@ class WallpaperSwitchService : Service() {
             // 锁屏独立定时关着的时候，锁屏跟随动态壁纸（视频 / 图片都随桌面
             // 轮换）——清掉独立锁屏壁纸，系统会把动态壁纸也合成到锁屏上。
             // 开着的时候保持原来的独立锁屏图（只切换图片），见下面的分组逻辑。
-            if (!gateDao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)) {
+            if (!gateDao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)) {
                 return clearLockForLiveWallpaper(context, gateDao)
             }
 
@@ -1809,14 +1912,13 @@ class WallpaperSwitchService : Service() {
                     // Either timer needs the service: the lock timer is
                     // independent of the home one (which may be off).
                     val needed = dao.getBool(SettingsKeys.SERVICE_ENABLED, false) ||
-                        dao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)
+                        dao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)
                     if (needed) {
                         AppLog.d(TAG, "A timer is enabled but the service is not running, restarting")
                         // Cold start from the app UI: begin a FRESH interval so
                         // merely opening the app can never change the wallpaper
-                        // by itself. (The screen-on path deliberately does the
-                        // opposite - it keeps the anchor so an overdue tick
-                        // catches up after a lock.)
+                        // by itself. (The screen-on path does the same thing -
+                        // it also resets both anchors to "now".)
                         val now = System.currentTimeMillis()
                         dao.setLong(SettingsKeys.TIMER_LAST_SWITCH_WALL_MS, now)
                         dao.setLong(SettingsKeys.LOCK_TIMER_LAST_SWITCH_WALL_MS, now)

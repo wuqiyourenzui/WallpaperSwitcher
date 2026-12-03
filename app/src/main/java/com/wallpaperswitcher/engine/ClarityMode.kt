@@ -13,13 +13,20 @@ object ClarityMode {
     const val ON = "on"
     const val OFF = "off"
 
-    /** 开启时的锐化档（见 WallpaperRenderer.sharpnessFor）。 */
+    /** 开启时的锐化档（实际强度由 [EnhanceTuning] 按放大倍数决定）。 */
     private const val ENHANCE_SCALE = 1.5f
 
-    /** 只有 `"off"` 是关；其余（含缺失/历史值）都是开。 */
+    /**
+     * 只有显式的 `"on"` 是开；**缺失也当关闭**。
+     *
+     * 用户要求"除视频循环播放外全部默认关闭"，所以新装/没动过这个开关时
+     * 清晰度增强默认不生效；历史值 `auto` / `super` / `strong` 仍视为开，
+     * 避免把老用户已经打开的设置悄悄关掉。
+     */
     fun normalize(stored: String?): String = when (stored) {
-        OFF -> OFF
-        else -> ON
+        ON -> ON
+        "auto", "super", "strong" -> ON
+        else -> OFF
     }
 
     fun isEnabled(stored: String?): Boolean = normalize(stored) == ON

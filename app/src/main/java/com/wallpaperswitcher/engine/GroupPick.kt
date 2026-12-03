@@ -153,29 +153,41 @@ internal object GroupPick {
          */
         displayedId: Long = 0L,
     ): SequentialPick? {
-        val start = db.wallpaperGroupDao().getGroupById(startGroupId)
+        val scheduled = db.wallpaperGroupDao().getGroupById(startGroupId)
             ?.takeIf { it.isEnabled && WallpaperTarget.fromName(it.target).suitsSlot(slot) }
             ?: return null
-        val startFilter = GroupRules.mediaFilter(start)
-        val startNewest = GroupRules.newestFirst(start)
-        // 顺序模式的锚点：屏幕上那张属于本组就以它为准（自愈），否则用分组游标。
-        val anchor = if (displayedId <= 0L) {
-            lastId
-        } else {
-            val shown = try {
+        // 屏幕上那张（以及它属于哪个分组）：顺序模式要"接着它往下走"。
+        val shown = if (displayedId > 0L) {
+            try {
                 db.wallpaperImageDao().getImageById(displayedId)
             } catch (_: Exception) {
                 null
             }
+        } else null
+        // 屏幕上那张所属的分组**只要可用**（启用 + 本屏适用）就以它为准开走。
+        //
+        // 为什么必须连"走哪个组"一起换：只在同一个组内替换 id 是没用的 ——
+        // 用户"手动设了一张图、再切顺序模式"时，调度分组游标可能停在别的组，
+        // 于是从那个组的旧游标继续，跳到的根本不是这张图的下一张
+        // （用户报的"变成最后一个分组的最后一张"）。
+        val shownGroup = shown?.let { db.wallpaperGroupDao().getGroupById(it.groupId) }
+            ?.takeIf { it.isEnabled && WallpaperTarget.fromName(it.target).suitsSlot(slot) }
+        val start = shownGroup ?: scheduled
+        val startFilter = GroupRules.mediaFilter(start)
+        val startNewest = GroupRules.newestFirst(start)
+        // 锚点：走在"屏幕上那张"的组里就用它，否则用调度游标。
+        val anchor = if (shownGroup != null && start.id == shownGroup.id) {
+            displayedId
+        } else {
             SwitchPicking.sequentialAnchor(
                 displayedId = displayedId,
                 displayedGroupId = shown?.groupId ?: 0L,
-                walkGroupId = startGroupId,
+                walkGroupId = start.id,
                 cursor = lastId,
             )
         }
         val picked = pick(
-            db, slot, startGroupId, SwitchMode.SEQUENTIAL, anchor,
+            db, slot, start.id, SwitchMode.SEQUENTIAL, anchor,
             pickSeq = pickSeq,
             filter = startFilter,
             newestFirst = startNewest,
@@ -183,20 +195,20 @@ internal object GroupPick {
             recentIds = recentIds,
         ) ?: return null
         if (anchor <= 0L || !SwitchPicking.sequentialWrapped(picked.id, anchor, startNewest)) {
-            return SequentialPick(startGroupId, startFilter, startNewest, picked)
+            return SequentialPick(start.id, startFilter, startNewest, picked)
         }
         // 本组走完（取回来了本组边缘那张）：按 id 升序进入下一个可用分组，而不是
         // 绕回本组第一张（用户明确要求）。下一个分组同样取它的第一张（lastId=0）。
         val nextGroupId = try {
-            GroupSchedulePlan.nextGroupAfter(db, slot, startGroupId)
+            GroupSchedulePlan.nextGroupAfter(db, slot, start.id)
         } catch (_: Exception) {
             0L
         }
-        if (nextGroupId <= 0L || nextGroupId == startGroupId) {
-            return SequentialPick(startGroupId, startFilter, startNewest, picked)
+        if (nextGroupId <= 0L || nextGroupId == start.id) {
+            return SequentialPick(start.id, startFilter, startNewest, picked)
         }
         val nextGroup = db.wallpaperGroupDao().getGroupById(nextGroupId)
-            ?: return SequentialPick(startGroupId, startFilter, startNewest, picked)
+            ?: return SequentialPick(start.id, startFilter, startNewest, picked)
         val nextFilter = GroupRules.mediaFilter(nextGroup)
         val nextNewest = GroupRules.newestFirst(nextGroup)
         val advanced = pick(
@@ -206,7 +218,7 @@ internal object GroupPick {
             newestFirst = nextNewest,
             favoriteWeight = favoriteWeight,
             recentIds = recentIds,
-        ) ?: return SequentialPick(startGroupId, startFilter, startNewest, picked)
+        ) ?: return SequentialPick(start.id, startFilter, startNewest, picked)
         return SequentialPick(nextGroupId, nextFilter, nextNewest, advanced)
     }
 

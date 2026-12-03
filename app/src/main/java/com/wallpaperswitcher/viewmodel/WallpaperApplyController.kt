@@ -17,6 +17,7 @@ import com.wallpaperswitcher.service.WallpaperSwitchService
 import com.wallpaperswitcher.util.AppLog
 import com.wallpaperswitcher.wallpaper.LiveWallpaperService
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +44,23 @@ internal class WallpaperApplyController(
 ) {
 
     private val tag = "WallpaperApply"
+
+    /**
+     * 同一时刻只允许一次「设为壁纸」在途。
+     *
+     * 连点（或返回后重进再点）会让两次 apply 交错：MANUAL_PICK_HOLD_UNTIL、分组游标、
+     * LAST_IMAGE_ID 被重写两遍，动态壁纸那条路还会连续拉起两次系统选择页，用户看到
+     * 的是"点了两下，壁纸不是最后点的那张"。首个任务没结束前直接忽略后续点击。
+     */
+    private var applyJob: Job? = null
+
+    private fun launchApply(block: suspend CoroutineScope.() -> Unit) {
+        if (applyJob?.isActive == true) {
+            AppLog.d(tag, "apply ignored: a wallpaper pick is already in flight")
+            return
+        }
+        applyJob = scope.launch { block() }
+    }
 
     /**
      * 把"用户手动设为桌面的这张"记进**它所属分组**的游标。
@@ -111,7 +129,7 @@ internal class WallpaperApplyController(
          */
         onResult: ((Boolean) -> Unit)? = null,
     ) {
-        scope.launch {
+        launchApply {
             try {
                 val group = db.wallpaperGroupDao().getGroupById(image.groupId)
                 // A DISABLED group is not part of the rotation: its media must
@@ -127,7 +145,7 @@ internal class WallpaperApplyController(
                     )
                     toast(R.string.toast_group_disabled)
                     onResult?.invoke(false)
-                    return@launch
+                    return@launchApply
                 }
                 val target = when (forceSlot) {
                     // 调用方明确指定了屏（大图浏览的「设为桌面/锁屏」、回滚页的
@@ -184,7 +202,7 @@ internal class WallpaperApplyController(
                         }
                     }
                     onResult?.invoke(false)
-                    return@launch
+                    return@launchApply
                 }
 
                 var applied = false
@@ -240,7 +258,7 @@ internal class WallpaperApplyController(
                     // 跳过并提示（和之前一样）。关着时锁屏跟随动态壁纸，视频由
                     // 动态壁纸在锁屏播放 —— 不写静态锁屏图，也不再提示"锁屏不支持"。
                     val lockTimerEnabled = try {
-                        db.settingsDao().getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)
+                        db.settingsDao().getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)
                     } catch (_: Exception) {
                         true
                     }
@@ -298,7 +316,7 @@ internal class WallpaperApplyController(
                         }
                     )
                     onResult?.invoke(false)
-                    return@launch
+                    return@launchApply
                 }
                 toast(R.string.toast_wallpaper_set, localize(target.labelRes, emptyList()))
                 onResult?.invoke(true)
@@ -316,7 +334,7 @@ internal class WallpaperApplyController(
      * engine is already running) so the user explicitly confirms the change.
      */
     fun applyAsLive(image: WallpaperImage) {
-        scope.launch {
+        launchApply {
             try {
                 val group = db.wallpaperGroupDao().getGroupById(image.groupId)
                 // Same rule as applyToScreen: a disabled group's media is
@@ -329,7 +347,7 @@ internal class WallpaperApplyController(
                         "setAsLiveWallpaper ignored: group ${group.id} is disabled"
                     )
                     toast(R.string.toast_group_disabled)
-                    return@launch
+                    return@launchApply
                 }
                 // ROM-level gate, checked before ANY state is moved: HyperOS/
                 // MIUI refuses to draw the system picker unless this app is
@@ -338,7 +356,7 @@ internal class WallpaperApplyController(
                 // itself ~20ms later). Aborting up front keeps the cursor and
                 // the manual-pick memo untouched, and the dialog tells the user
                 // where the switch is.
-                if (liveWallpaperPickerBlocked()) return@launch
+                if (liveWallpaperPickerBlocked()) return@launchApply
                 val target = WallpaperTarget.fromName(group?.target)
                 AppLog.d(
                     tag,
@@ -404,7 +422,7 @@ internal class WallpaperApplyController(
                 // swallowed: the tap then looked broken. Say so instead.
                 if (!launchPicker()) {
                     toast(R.string.toast_picker_unavailable)
-                    return@launch
+                    return@launchApply
                 }
                 // Every group can be set as a live wallpaper. Which screen then
                 // shows which media is decided by the group's 应用位置 (see

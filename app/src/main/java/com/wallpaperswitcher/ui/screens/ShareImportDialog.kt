@@ -1,5 +1,6 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -48,7 +49,7 @@ fun ShareImportDialog(
     val groups = home.groups
     var selectedId by remember(groups) { mutableStateOf(groups.firstOrNull()?.id) }
 
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.share_import_title)) },
         text = {

@@ -3,14 +3,17 @@ package com.wallpaperswitcher.engine
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.wallpaperswitcher.util.AppLog
 
 /**
- * 订阅导入的图片/视频默认落在应用私有目录（`files/rss/<源 id>/`，不占相册）。
- * 这里保存用户自选的下载目录（SAF 树 URI）：选了之后新下载的媒体直接写进那个
- * 目录，在文件管理器/相册里可见。
+ * 下载目录（SAF 树 URI）：**订阅导入和网盘下载共用这一个设置**。
  *
- * 读/存/授权/取显示名都委托给 [SafTreeDir]（与网盘下载目录共用同一份实现，
- * 只是键不同）。
+ * 留空 = 各用各的应用私有目录（订阅 `files/rss/<源 id>/`、网盘 `files/online/`）；
+ * 选了之后两边新落盘的文件都写进这个用户选的目录，在文件管理器/相册里可见。
+ * 以前是两个键（`rss_download_dir` / `webdav_download_dir`），用户要在设置里改
+ * 两次、还经常只改了一个；现在合并成一个。
+ *
+ * 读/存/授权/取显示名都委托给 [SafTreeDir]。
  */
 object RssDownloadDir {
 
@@ -18,6 +21,14 @@ object RssDownloadDir {
 
     /** Persisted tree URI, or "" for the app-private default. */
     suspend fun load(context: Context): String = SafTreeDir.load(context, KEY)
+
+    /**
+     * 一次性迁移的决策（纯函数，便于单测）：旧「网盘下载位置」的值要不要并进 [KEY]。
+     *
+     * 返回非 null = 该写进 [KEY]；返回 null = 不用动（新键已有值，或者旧键本来就没值）。
+     */
+    fun mergeLegacyValue(shared: String?, legacy: String?): String? =
+        if (shared.isNullOrBlank() && !legacy.isNullOrBlank()) legacy else null
 
     suspend fun save(context: Context, treeUri: String) = SafTreeDir.save(context, KEY, treeUri)
 

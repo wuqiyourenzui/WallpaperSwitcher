@@ -420,4 +420,47 @@ internal object GroupSchedulePlan {
     ): Long = nextGroupId(
         AppDatabase.getInstance(context), WallpaperTarget.SLOT_HOME, nowMs
     )
+
+    /**
+     * 自动触发（解锁切换 / 视频播完再切这类不可见"分组节奏"的屏幕级触发）该作用到哪个分组。
+     *
+     * 与 [com.wallpaperswitcher.service.WallpaperSwitchService.nextScreenTick] 和
+     * `NextPreview` 完全同源：
+     *  - 顺序模式 → 下一个该走的分组（walker 自己会跨组）；
+     *  - 随机 / 洗牌 → 0（屏幕级池）。
+     *
+     * **不要**用 [nextGroupId] 代替：那个对随机/洗牌也会挑一个"等得最久"的分组，
+     * 自动触发就会落进分组池，而"下一张预览"和定时 tick 在同一模式下走的是屏幕级池 ——
+     * 于是解锁切出来的那张和预览显示的那张对不上（用户反馈的问题）。
+     */
+    suspend fun autoTriggerGroupId(
+        db: AppDatabase,
+        slot: String,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long {
+        val sequential = try {
+            com.wallpaperswitcher.data.SwitchMode.valueOf(
+                db.settingsDao().getString(
+                    SettingsKeys.GLOBAL_SWITCH_MODE,
+                    com.wallpaperswitcher.data.SwitchMode.RANDOM.name,
+                )
+            ) == com.wallpaperswitcher.data.SwitchMode.SEQUENTIAL
+        } catch (_: Exception) {
+            false
+        }
+        if (!sequential) return 0L
+        return try {
+            nextGroupId(db, slot, nowMs)
+        } catch (_: Exception) {
+            0L
+        }
+    }
+
+    /** [autoTriggerGroupId] for the home screen, for callers that only have a Context. */
+    suspend fun autoTriggerHomeGroupId(
+        context: Context,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Long = autoTriggerGroupId(
+        AppDatabase.getInstance(context), WallpaperTarget.SLOT_HOME, nowMs
+    )
 }

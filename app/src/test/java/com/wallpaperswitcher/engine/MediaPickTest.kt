@@ -17,6 +17,7 @@ import org.junit.Test
  */
 class MediaPickTest {
 
+
     private val home = WallpaperTarget.SLOT_HOME
     private val lock = WallpaperTarget.SLOT_LOCK
 

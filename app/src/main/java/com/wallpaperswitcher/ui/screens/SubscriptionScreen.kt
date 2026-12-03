@@ -1,5 +1,13 @@
+@file:OptIn(
+    // PullToRefreshBox（下拉刷新）到 Material3 1.3 仍是实验 API。
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
+
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiChip
+import com.wallpaperswitcher.ui.theme.HiButton
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import android.content.res.Configuration
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -48,6 +56,7 @@ import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.MenuBook
@@ -79,13 +88,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -159,12 +168,16 @@ fun SubscriptionScreen(
     LaunchedEffect(prefillImport) {
         if (prefillImport != null) showImport = true
     }
-    var deleteTarget by remember { mutableStateOf<RssSource?>(null) }
+    // 需要在下面那些"稳定回调"的 lambda 里写入，所以用 MutableState 持有
+    // （委托变量不能跨闭包写入，见首页 HomeScreen 的同一处写法）。
+    val deleteTargetState = remember { mutableStateOf<RssSource?>(null) }
+    var deleteTarget by deleteTargetState
     // 订阅源多选：批量启用 / 停用 / 删除（与分组列表同一套交互）。
     val selectedIds = remember {
         androidx.compose.runtime.mutableStateMapOf<Long, Boolean>()
     }
-    var selectionMode by remember { mutableStateOf(false) }
+    val selectionModeState = remember { mutableStateOf(false) }
+    var selectionMode by selectionModeState
     var confirmBatchDelete by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -174,6 +187,53 @@ fun SubscriptionScreen(
             selectionMode = true
             onSelectionRequestHandled()
         }
+    }
+
+    // --- 列表项的稳定回调 -----------------------------------------------------
+    // 与首页分组卡片同一套做法：实例在页面生命周期里不变，RssSourceCard /
+    // RssSourceTile 才能按参数跳过重组。之前这几个 lambda 以内联字面量创建，
+    // 实例每次都换 → 父级一重组，屏幕上十几张卡片各重跑一遍 body。
+    val openArticlesRef = rememberUpdatedState(onOpenArticles)
+    val openBrowserRef = rememberUpdatedState(onOpenBrowser)
+    val onOpenSource: (RssSource) -> Unit = remember {
+        { source ->
+            if (selectionModeState.value) {
+                if (selectedIds.containsKey(source.id)) {
+                    selectedIds.remove(source.id)
+                } else {
+                    selectedIds[source.id] = true
+                }
+            } else if (com.wallpaperswitcher.engine.legado.LegadoRss.isBrowseOnly(source)) {
+                // 网页型源直接全屏浏览器打开：单 URL 源、以及规则要运行时从远程
+                // jsLib 解出来的 JS 源（我们跑不了，点进去只能看到「不支持的 JS 源」）。
+                openBrowserRef.value(source)
+            } else {
+                openArticlesRef.value(source.id)
+            }
+        }
+    }
+    val onLongClickSource: (RssSource) -> Unit = remember {
+        { source ->
+            if (!selectionModeState.value) {
+                selectedIds.clear()
+                selectedIds[source.id] = true
+                selectionModeState.value = true
+            }
+        }
+    }
+    val onDeleteSource: (RssSource) -> Unit = remember {
+        { source -> deleteTargetState.value = source }
+    }
+    val onOpenBrowserSource: (RssSource) -> Unit = remember {
+        { source -> openBrowserRef.value(source) }
+    }
+    // 条目"让位"动画的 spec：整页共用一份，别每条 item 各建一个 spring。
+    val placeSpec = remember { HiMotion.spatial<androidx.compose.ui.unit.IntOffset>() }
+    // 取不到的站点图标（favicon 404 / 超时）记在这里：**页面级**，跨条目回收保留。
+    // 网格里十几格的 favicon 都是 404 时，之前每次滑回视野都会重发一次必然失败的
+    // 请求 —— 滚动时的网络/解码抖动主要来自这里，而不是组合本身。
+    val failedIconUrls = remember {
+        androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -201,35 +261,13 @@ fun SubscriptionScreen(
             // 与首页、分组详情共用同一套容器式空态（见 HiUi.HiEmptyState）。
             HiEmptyState(
                 title = stringResource(R.string.rss_empty),
+                hint = stringResource(R.string.rss_empty_hint),
                 icon = Icons.Outlined.MenuBook,
+                actionLabel = stringResource(R.string.rss_add),
+                onAction = { showAdd = true },
                 modifier = Modifier.align(Alignment.Center).padding(32.dp),
             )
         } else {
-            val onOpen: (RssSource) -> Unit = { source ->
-                if (selectionMode) {
-                    if (selectedIds.containsKey(source.id)) {
-                        selectedIds.remove(source.id)
-                    } else {
-                        selectedIds[source.id] = true
-                    }
-                } else {
-                    // 网页型源直接全屏浏览器打开：单 URL 源、以及
-                    // 规则要运行时从远程 jsLib 解出来的 JS 源
-                    //（我们跑不了，以前点进去只能看到「不支持的 JS 源」）。
-                    if (com.wallpaperswitcher.engine.legado.LegadoRss.isBrowseOnly(source)) {
-                        onOpenBrowser(source)
-                    } else {
-                        onOpenArticles(source.id)
-                    }
-                }
-            }
-            val onLongClick: (RssSource) -> Unit = { source ->
-                if (!selectionMode) {
-                    selectedIds.clear()
-                    selectedIds[source.id] = true
-                    selectionMode = true
-                }
-            }
             // 首帧先画骨架：图标（每格一个 AsyncImage）推迟一帧再组合 —— framestats 显示
             // 最慢帧里"重组"占 60ms 量级，主要就是每格的组合开销。
             var iconsReady by remember { mutableStateOf(false) }
@@ -250,15 +288,16 @@ fun SubscriptionScreen(
                     items(sources, key = { it.id }, contentType = { "rss-source" }) { source ->
                         RssSourceTile(
                             // 订阅源增删时条目平移让位（1.6 的 animateItemPlacement）。
-                            modifier = Modifier.animateItemPlacement(HiMotion.spatial()),
+                            modifier = Modifier.animateItemPlacement(placeSpec),
                             source = source,
                             selectionMode = selectionMode,
                             isSelected = selectedIds.containsKey(source.id),
-                            onOpen = { onOpen(source) },
-                            onLongClick = { onLongClick(source) },
-                            onDelete = { deleteTarget = source },
+                            onOpen = onOpenSource,
+                            onLongClick = onLongClickSource,
+                            onDelete = onDeleteSource,
                             loadIcon = iconsReady,
-                            onOpenInBrowser = { onOpenBrowser(source) },
+                            onOpenInBrowser = onOpenBrowserSource,
+                            failedIconUrls = failedIconUrls,
                         )
                     }
                 }
@@ -275,16 +314,16 @@ fun SubscriptionScreen(
                     items(sources, key = { it.id }, contentType = { "rss-source" }) { source ->
                         RssSourceCard(
                             // 订阅源增删时条目平移让位（1.6 的 animateItemPlacement）。
-                            modifier = Modifier.animateItemPlacement(HiMotion.spatial()),
+                            modifier = Modifier.animateItemPlacement(placeSpec),
                             source = source,
                             selectionMode = selectionMode,
                             isSelected = selectedIds.containsKey(source.id),
-                            onOpen = { onOpen(source) },
-                            onLongClick = { onLongClick(source) },
-                            onDelete = { deleteTarget = source },
+                            onOpen = onOpenSource,
+                            onLongClick = onLongClickSource,
+                            onDelete = onDeleteSource,
                             // 浏览器打开：复用"网页型源"那条路径（同一屏全屏浏览器，
                             // 带源的 header/cookie），不新增导航目标。
-                            onOpenInBrowser = { onOpenBrowser(source) },
+                            onOpenInBrowser = onOpenBrowserSource,
                         )
                     }
                 }
@@ -295,18 +334,24 @@ fun SubscriptionScreen(
             horizontalAlignment = Alignment.End
         ) {
             if (!selectionMode) {
-            ExtendedFloatingActionButton(
+            // Miuix 的悬浮按钮是圆形图标按钮（HYperOS 风格），配色跟随主题色。
+            top.yukonga.miuix.kmp.basic.FloatingActionButton(
                 onClick = { showAdd = true },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.rss_add)) }
-            )
+                containerColor = MaterialTheme.colorScheme.primary,
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = stringResource(R.string.rss_add),
+                    tint = androidx.compose.ui.graphics.Color.White,
+                )
+            }
             }
         }
         }
     }
 
     deleteTarget?.let { target ->
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text(stringResource(R.string.rss_delete_title)) },
             text = { Text(stringResource(R.string.rss_delete_message, target.name)) },
@@ -328,7 +373,7 @@ fun SubscriptionScreen(
 
     if (confirmBatchDelete) {
         val count = selectedIds.size
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { confirmBatchDelete = false },
             title = { Text(stringResource(R.string.rss_delete_title)) },
             text = { Text(stringResource(R.string.dialog_delete_sources_message, count)) },
@@ -385,25 +430,34 @@ fun SubscriptionScreen(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun RssSourceCard(
     source: RssSource,
+    onOpen: (RssSource) -> Unit,
+    onDelete: (RssSource) -> Unit,
     modifier: Modifier = Modifier,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
-    onOpen: () -> Unit,
-    onLongClick: () -> Unit = {},
-    onDelete: () -> Unit,
+    onLongClick: (RssSource) -> Unit = {},
     /** 直接用应用内浏览器打开这个源的站点（不经过规则抓取）。 */
-    onOpenInBrowser: () -> Unit = {},
+    onOpenInBrowser: (RssSource) -> Unit = {},
 ) {
-    // 结果码的 JSON 解析只做一次（原来每次重组都解析一遍）。
+    // 结果码的解析只做一次（原来每次重组都解析一遍）。
     val decodedInfo = remember(source.lastResult) {
         com.wallpaperswitcher.engine.OnlineSourceRules.decodeResult(source.lastResult)
     }
-    val enterAlpha = com.wallpaperswitcher.ui.theme.rememberEnterAlpha()
+    // 状态文案**只算一次**并复用：原来这里算了一遍（结果没人用，纯浪费），
+    // 下面显示时又调用一次 `rssStatusText(source)` —— 那次会把 lastResult 再解一遍。
     val statusText = rssStatusText(source, decodedInfo)
+    // 进场淡入**已移除**（与首页分组卡片同一处修正）：`rememberEnterAlpha` 用 `remember`，
+    // LazyColumn / LazyVerticalGrid 会把滑出视野的 item 整个丢弃，滑回来 alpha 又从 0
+    // 动画到 1 —— 快速滑动时整屏卡片先透明一帧再淡入，就是"滑起来发涩、跟手性差"。
+    // 条目进场感交给 `Modifier.animateItemPlacement`（只在插入/让位时位移）。
+    val open = remember(source.id, onOpen) { { onOpen(source) } }
+    val longClick = remember(source.id, onLongClick) { { onLongClick(source) } }
+    val delete = remember(source.id, onDelete) { { onDelete(source) } }
+    val openInBrowser = remember(source.id, onOpenInBrowser) { { onOpenInBrowser(source) } }
     Card(
-        modifier = modifier.graphicsLayer { alpha = enterAlpha }
+        modifier = modifier
             .fillMaxWidth()
-            .combinedClickable(onClick = onOpen, onLongClick = onLongClick),
+            .combinedClickable(onClick = open, onLongClick = longClick),
         shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.cardColors(
@@ -450,14 +504,14 @@ private fun RssSourceCard(
                 if (!selectionMode) {
                     // 有些源（需要登录 / 规则跑不动 / 临时想看站点本身）用浏览器
                     // 打开比走规则更直接；这里给一个显式入口，不用去别处找。
-                    TextButton(onClick = onOpenInBrowser) {
+                    TextButton(onClick = openInBrowser) {
                         Icon(
                             Icons.Outlined.OpenInNew,
                             contentDescription = stringResource(R.string.rss_open_in_browser),
                             modifier = Modifier.size(18.dp),
                         )
                     }
-                    TextButton(onClick = onDelete) {
+                    TextButton(onClick = delete) {
                         Icon(Icons.Outlined.Delete, null, Modifier.size(18.dp))
                     }
                 }
@@ -473,7 +527,7 @@ private fun RssSourceCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                rssStatusText(source),
+                statusText,
                 style = MaterialTheme.typography.bodySmall,
                 // 网页型源不抓取：即使它以前留下过错误时间戳，也别用红色报错。
                 color = if (source.lastErrorAt > 0L &&
@@ -502,15 +556,20 @@ private fun RssSourceCard(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun RssSourceTile(
     source: RssSource,
+    onOpen: (RssSource) -> Unit,
+    onDelete: (RssSource) -> Unit,
+    /**
+     * 已经确认取不到的图标 URL（页面级，跨条目回收保留）。
+     * 不记的话：每次滑回视野都会重发一次**必然失败**的 favicon 请求。
+     */
+    failedIconUrls: MutableMap<String, Boolean>,
     modifier: Modifier = Modifier,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
-    onOpen: () -> Unit,
-    onLongClick: () -> Unit = {},
-    onDelete: () -> Unit,
+    onLongClick: (RssSource) -> Unit = {},
     /** 首帧先不组合图标（每格一个 AsyncImage），下一帧再置 true。 */
     loadIcon: Boolean = true,
-    onOpenInBrowser: () -> Unit = {},
+    onOpenInBrowser: (RssSource) -> Unit = {},
 ) {
     var showMenu by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -521,15 +580,17 @@ private fun RssSourceTile(
     val iconRequest = remember(context, iconUrl) {
         imageRequest(context, iconUrl ?: "", null, sizePx = 160)
     }
-    // 按压反馈：与下面的 combinedClickable 共用同一个 interactionSource。
-    val enterAlpha = com.wallpaperswitcher.ui.theme.rememberEnterAlpha()
+    val iconFailed = iconUrl != null && failedIconUrls.containsKey(iconUrl)
+    val open = remember(source.id, onOpen) { { onOpen(source) } }
+    val longClick = remember(source.id, onLongClick) { { onLongClick(source) } }
     val tileInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner)
     // 网格格子刻意不用 Material 的 Card/Surface：它带一层 elevation + ripple host，
     // 十几个格子叠起来在首帧要多花十几毫秒的绘制记录（framestats 实测 drawToSwap 16ms）。
     // 这里用 Box + background + clip，观感一致，组合/绘制都更轻。
+    // 进场淡入**已移除**（与列表卡片、首页分组卡片同一处修正，原因见 RssSourceCard）。
     Box(
-        modifier = modifier.graphicsLayer { alpha = enterAlpha }
+        modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(
@@ -544,8 +605,8 @@ private fun RssSourceTile(
             .combinedClickable(
                 interactionSource = tileInteraction,
                 indication = LocalIndication.current,
-                onClick = onOpen,
-                onLongClick = onLongClick,
+                onClick = open,
+                onLongClick = longClick,
             ),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -556,11 +617,14 @@ private fun RssSourceTile(
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (loadIcon && iconUrl != null) {
+                if (loadIcon && iconUrl != null && !iconFailed) {
                     AsyncImage(
                         model = iconRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
+                        // 失败一次就记下来，别再为同一个 URL 反复排请求；
+                        // 同时格子退回占位图标（之前是个空框，看不出是"没有图标"）。
+                        onError = { failedIconUrls[iconUrl] = true },
                         modifier = Modifier
                             .size(52.dp)
                             .clip(RoundedCornerShape(14.dp)),
@@ -606,14 +670,14 @@ private fun RssSourceTile(
                                     text = { Text(stringResource(R.string.rss_open_in_browser)) },
                                     onClick = {
                                         showMenu = false
-                                        onOpenInBrowser()
+                                        onOpenInBrowser(source)
                                     },
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_delete)) },
                                     onClick = {
                                         showMenu = false
-                                        onDelete()
+                                        onDelete(source)
                                     },
                                 )
                             }
@@ -640,7 +704,7 @@ private fun RssAddDialog(
 ) {
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rss_add)) },
         text = {
@@ -703,7 +767,7 @@ private fun RssImportDialog(
             }
         }
     }
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rss_import_title)) },
         text = {
@@ -849,6 +913,8 @@ fun SubscriptionArticlesScreen(
     }
     var detail by remember { mutableStateOf<RssArticle?>(null) }
     var pendingArticle by remember { mutableStateOf<RssArticle?>(null) }
+    /** 下拉刷新进行中（指示器由 PullToRefreshBox 画）。 */
+    var pullRefreshing by remember(sourceId) { mutableStateOf(false) }
     var browserImages by remember { mutableStateOf<List<String>>(emptyList()) }
     var browserHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var browserSelected by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -905,10 +971,11 @@ fun SubscriptionArticlesScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 categories.forEachIndexed { index, name ->
-                    FilterChip(
+                    HiChip(
                         selected = index == selected,
+                        label = name,
                         onClick = {
-                            if (index == selected) return@FilterChip
+                            if (index == selected) return@HiChip
                             selected = index
                             sortName = name
                             scope.launch {
@@ -918,7 +985,6 @@ fun SubscriptionArticlesScreen(
                                 hasMore = viewModel.rssHasMore(sourceId)
                             }
                         },
-                        label = { Text(name) }
                     )
                 }
                 // 阅读的 `menu_refresh_sort`：重算 `sortUrl` 分类并重建页签。
@@ -1037,18 +1103,12 @@ fun SubscriptionArticlesScreen(
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
                         Spacer(modifier = Modifier.height(14.dp))
-                        FilledTonalButton(
+                        HiButton(
+                            text = stringResource(R.string.rss_reload),
                             onClick = { reloadKey++ },
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Icon(
-                                Icons.Outlined.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.rss_reload))
-                        }
+                            icon = Icons.Outlined.Refresh,
+                            cornerRadius = 14.dp,
+                        )
                         // 单 URL / 网页型源（阅读里就是直接当网页打开的，例如
                         // Pixiv 书源卡片、兽展日历）：抓不到列表也不必卡在错误里，
                         // 给一个「用浏览器打开」的兜底 —— 走应用内置的全屏浏览器。
@@ -1088,16 +1148,84 @@ fun SubscriptionArticlesScreen(
                 }
             }
         } else {
-            if (RssArticleStyle.isGrid(source?.articleStyle)) {
-                // 阅读 `articleStyle` 2 / 3 / 4：网格排版。之前这里对所有源都用单列
-                // 长条列表，同一份源在阅读里是网格、在这里就"显示得不一样"。
+            // chip 行与下拉刷新容器必须**上下排**：PullToRefreshBox 的 content 是
+            // 一个 Box，兄弟节点会叠着画 —— 之前 chip 行和列表都是它的子节点，
+            // 于是第一行图片压在 chip 上（用户截图）。列表进 Box（weight 1f），
+            // chip 行留在 Box 外面上方。
+            Column(modifier = Modifier.fillMaxSize()) {
+            // 分类筛选状态（无条件声明：只有一个分类时列表也要能显示）。
+            val apiCategories = remember(source?.id, source?.type, source?.url) {
+                if (source?.type == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) {
+                    val known = com.wallpaperswitcher.engine.ImageApiRules.ALCY_CATEGORIES
+                    com.wallpaperswitcher.engine.ImageApiRules.selectedFrom(source.url)
+                        .sortedBy { key -> known.indexOfFirst { it.key == key } }
+                } else {
+                    emptyList()
+                }
+            }
+            var categoryFilter by remember(source?.id) { mutableStateOf<String?>(null) }
+            val visibleArticles = remember(articles, categoryFilter) {
+                val filter = categoryFilter
+                if (filter == null) articles else articles.filter { it.sort == filter }
+            }
+            if (categoryFilter != null && visibleArticles.isEmpty()) {
+                // 这一类条目已被新一轮抓取挤出了列表：清掉筛选，别让用户对着空列表。
+                categoryFilter = null
+            }
+            if (apiCategories.size > 1) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    HiChip(
+                        selected = categoryFilter == null,
+                        onClick = { categoryFilter = null },
+                        label = stringResource(R.string.rss_api_category_all, articles.size),
+                    )
+                    val known = com.wallpaperswitcher.engine.ImageApiRules.ALCY_CATEGORIES
+                    for (key in apiCategories) {
+                        val count = articles.count { it.sort == key }
+                        val label = known.firstOrNull { it.key == key }?.label ?: key
+                        HiChip(
+                            selected = categoryFilter == key,
+                            onClick = {
+                                categoryFilter = if (categoryFilter == key) null else key
+                            },
+                            label = "$label $count",
+                        )
+                    }
+                }
+            }
+            // 下拉刷新：只作用于列表区域；手动刷新不受自动刷新冷却限制，且只抓一次。
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = pullRefreshing,
+                onRefresh = {
+                    // 只抓一次：rssRefreshNow 是手动刷新入口，不受图片 API 的
+                    // 自动刷新冷却限制。不要再叠一次 rssSelectCategory ——
+                    // 那等于同一轮点两个分类，会连抓好几遍（真机日志里
+                    // 19:52:12 / 19:52:20 / 19:52:21 三次连续抓取就是这么来的）。
+                    if (!pullRefreshing) {
+                        pullRefreshing = true
+                        scope.launch {
+                            try {
+                                viewModel.rssRefreshNow(sourceId)
+                            } catch (_: Exception) {
+                            } finally {
+                                pullRefreshing = false
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
                 val configuration = LocalConfiguration.current
                 val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                 val columns = RssArticleStyle.gridColumns(source?.articleStyle, landscape)
                 val staggered = source?.articleStyle == RssArticleStyle.GRID_STAGGERED
                 if (staggered) {
-                    // 瀑布流：两列高度错落。用专门的错落网格，而不是普通网格 ——
-                    // 普通网格每格等高，看起来就和「两列网格」一模一样。
                     LazyVerticalStaggeredGrid(
                         columns = StaggeredGridCells.Fixed(columns),
                         modifier = Modifier.fillMaxSize(),
@@ -1105,7 +1233,7 @@ fun SubscriptionArticlesScreen(
                         verticalItemSpacing = 8.dp,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(articles, key = { it.sourceId to it.guid }) { article ->
+                        items(visibleArticles, key = { it.sourceId to it.guid }) { article ->
                             RssArticleCell(article, imageHeaders, staggered = true) {
                                 viewModel.markRssArticleRead(sourceId, article.guid)
                                 pendingArticle = article
@@ -1120,7 +1248,7 @@ fun SubscriptionArticlesScreen(
                             }
                         }
                     }
-                } else {
+                } else if (RssArticleStyle.isGrid(source?.articleStyle)) {
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
                         modifier = Modifier.fillMaxSize(),
@@ -1128,7 +1256,7 @@ fun SubscriptionArticlesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(articles, key = { it.sourceId to it.guid }) { article ->
+                        items(visibleArticles, key = { it.sourceId to it.guid }) { article ->
                             RssArticleCell(article, imageHeaders) {
                                 viewModel.markRssArticleRead(sourceId, article.guid)
                                 pendingArticle = article
@@ -1143,30 +1271,29 @@ fun SubscriptionArticlesScreen(
                             }
                         }
                     }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(articles, key = { it.sourceId to it.guid }) { article ->
-                        RssArticleRow(article, imageHeaders) {
-                            viewModel.markRssArticleRead(sourceId, article.guid)
-                            pendingArticle = article
-                            viewModel.rssBrowserArticle = article
-                            // 视频还是图片不在这里判：文章打开后由正文内容决定
-                            // （见 RssArticleScreen）。这里只是"打开这篇文章"。
-                            onOpenVideo(article)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(visibleArticles, key = { it.sourceId to it.guid }) { article ->
+                            RssArticleRow(article, imageHeaders) {
+                                viewModel.markRssArticleRead(sourceId, article.guid)
+                                pendingArticle = article
+                                viewModel.rssBrowserArticle = article
+                                onOpenVideo(article)
+                            }
                         }
-                    }
-                    item(key = "load_more") {
-                        RssLoadMoreFooter(hasMore, loadingMore, viewModel, sourceId) { more, busy ->
-                            hasMore = more
-                            loadingMore = busy
+                        item(key = "load_more") {
+                            RssLoadMoreFooter(hasMore, loadingMore, viewModel, sourceId) { more, busy ->
+                                hasMore = more
+                                loadingMore = busy
+                            }
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1260,6 +1387,99 @@ private fun RssLoadMoreFooter(
     }
 }
 
+/**
+ * 条目列表本体（网格 / 瀑布流 / 单列三选一）。
+ *
+ * 抽出来是因为图片 API 源的**分类筛选**需要"同一套排版、换一份数据"重画一次；
+ * 复制三份排版代码迟早会漂移。
+ */
+@Composable
+private fun RssArticleListBody(
+    articles: List<RssArticle>,
+    source: RssSource?,
+    imageHeaders: Map<String, String>,
+    hasMore: Boolean,
+    loadingMore: Boolean,
+    viewModel: WallpaperViewModel,
+    sourceId: Long,
+    onPendingArticle: (RssArticle) -> Unit,
+    onOpenVideo: (RssArticle) -> Unit,
+    onMore: (Boolean, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (RssArticleStyle.isGrid(source?.articleStyle)) {
+        val configuration = LocalConfiguration.current
+        val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val columns = RssArticleStyle.gridColumns(source?.articleStyle, landscape)
+        val staggered = source?.articleStyle == RssArticleStyle.GRID_STAGGERED
+        if (staggered) {
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(columns),
+                modifier = modifier.fillMaxSize(),
+                contentPadding = PaddingValues(8.dp),
+                verticalItemSpacing = 8.dp,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(articles, key = { it.sourceId to it.guid }) { article ->
+                    RssArticleCell(article, imageHeaders, staggered = true) {
+                        viewModel.markRssArticleRead(sourceId, article.guid)
+                        onPendingArticle(article)
+                        viewModel.rssBrowserArticle = article
+                        onOpenVideo(article)
+                    }
+                }
+                item(key = "load_more", span = StaggeredGridItemSpan.FullLine) {
+                    RssLoadMoreFooter(hasMore, loadingMore, viewModel, sourceId) { more, busy ->
+                        onMore(more, busy)
+                    }
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                modifier = modifier.fillMaxSize(),
+                contentPadding = PaddingValues(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(articles, key = { it.sourceId to it.guid }) { article ->
+                    RssArticleCell(article, imageHeaders) {
+                        viewModel.markRssArticleRead(sourceId, article.guid)
+                        onPendingArticle(article)
+                        viewModel.rssBrowserArticle = article
+                        onOpenVideo(article)
+                    }
+                }
+                item(key = "load_more", span = { GridItemSpan(maxLineSpan) }) {
+                    RssLoadMoreFooter(hasMore, loadingMore, viewModel, sourceId) { more, busy ->
+                        onMore(more, busy)
+                    }
+                }
+            }
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(articles, key = { it.sourceId to it.guid }) { article ->
+                RssArticleRow(article, imageHeaders) {
+                    viewModel.markRssArticleRead(sourceId, article.guid)
+                    onPendingArticle(article)
+                    viewModel.rssBrowserArticle = article
+                    onOpenVideo(article)
+                }
+            }
+            item(key = "load_more") {
+                RssLoadMoreFooter(hasMore, loadingMore, viewModel, sourceId) { more, busy ->
+                    onMore(more, busy)
+                }
+            }
+        }
+    }
+}
+
 /** 网格排版里的一格：封面在上、标题在下（阅读的 `RssArticlesAdapter2` 观感）。 */
 @Composable
 private fun RssArticleCell(
@@ -1271,8 +1491,13 @@ private fun RssArticleCell(
 ) {
     val headers = rssArticleHeaders(article, imageHeaders)
     val context = LocalContext.current
-    val coverRequest = remember(context, article.imageUrl, headers) {
-        imageRequest(context, article.imageUrl, null, headers)
+    // 列表只显示几十 dp 的封面：图片 API 的直链支持 `?w=`，用缩放版能把单张
+    // 3.4MB 压到 160KB（用户要求下载原图，这一点不变 —— 这里只影响封面）。
+    val coverUrl = remember(article.imageUrl) {
+        com.wallpaperswitcher.engine.ImageApiRules.thumbnailUrl(article.imageUrl)
+    }
+    val coverRequest = remember(context, coverUrl, headers) {
+        imageRequest(context, coverUrl, null, headers)
     }
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -1369,8 +1594,11 @@ private fun RssArticleRow(
     val headers = rssArticleHeaders(article, imageHeaders)
     val context = LocalContext.current
     // 列表滚动中每一行都会反复重组：封面请求记住，避免重建 ImageRequest。
-    val coverRequest = remember(context, article.imageUrl, headers) {
-        imageRequest(context, article.imageUrl, null, headers)
+    val rowCoverUrl = remember(article.imageUrl) {
+        com.wallpaperswitcher.engine.ImageApiRules.thumbnailUrl(article.imageUrl)
+    }
+    val coverRequest = remember(context, rowCoverUrl, headers) {
+        imageRequest(context, rowCoverUrl, null, headers)
     }
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
@@ -1454,6 +1682,9 @@ private fun RssArticleDetailDialog(
     var showBrowser by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showGroupPicker by remember { mutableStateOf(false) }
+    /** 「新建分组」弹层（与网盘 view、订阅视频页同一套）。 */
+    var creatingGroup by remember { mutableStateOf(false) }
+    var newGroupName by remember { mutableStateOf("") }
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
     // 文章链接选项里的请求头也参与图片加载与下载（封面 / 图床常要 Referer）。
     val articleHeaders = remember(article.requestHeaders) {
@@ -1511,7 +1742,16 @@ private fun RssArticleDetailDialog(
         // 点击进文章直接是浏览器模式: open it once the rule HTML is ready.
         // (Bare media URLs are wrapped into a tiny <video> player by the
         // browser dialog itself.)
-        if (!showBrowser && initialImages.isEmpty()) showBrowser = true
+        // 图片 API 源的条目本身就是一张图（fetchContent 已返回 listOf(imageUrl)）：
+        // 不要打开网页浏览器 —— 那会把用户带到"用系统浏览器打开"的死胡同，
+        // 直接进下面的图片选择器（可勾选加入分组）。
+        if (
+            !showBrowser &&
+            initialImages.isEmpty() &&
+            source?.type != com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API
+        ) {
+            showBrowser = true
+        }
         // Script-driven galleries: show the first page's images immediately and
         // stream the sibling pages in afterwards.
         if (pageHtml.isNotBlank()) {
@@ -1547,7 +1787,7 @@ private fun RssArticleDetailDialog(
             }
         }
     }
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -1716,13 +1956,13 @@ private fun RssArticleDetailDialog(
         },
         dismissButton = {
             if (images.isNotEmpty()) {
-                FilledTonalButton(
-                    enabled = selected.isNotEmpty(),
+                HiButton(
+                    text = stringResource(R.string.rss_add_to_group_count, selected.size),
                     onClick = { showGroupPicker = true },
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(stringResource(R.string.rss_add_to_group_count, selected.size))
-                }
+                    submit = true,
+                    enabled = selected.isNotEmpty(),
+                    cornerRadius = 14.dp,
+                )
             }
         }
     )
@@ -1763,48 +2003,44 @@ private fun RssArticleDetailDialog(
     }
 
 
+    // 「添加到分组」：和网盘 view（以及订阅视频页）用**同一个**选分组弹层，
+    // 末尾带「新建分组…」，选完/建完都走同一条导入管线。
     if (showGroupPicker) {
-        AlertDialog(
-            onDismissRequest = { showGroupPicker = false },
-            title = { Text(stringResource(R.string.rss_pick_group)) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        stringResource(R.string.online_group_auto),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                viewModel.addRssImagesToGroup(
-                                    article, selected.toList(), 0L, downloadHeaders
-                                )
-                                showGroupPicker = false
-                            }
-                            .padding(vertical = 12.dp)
-                    )
-                    groups.forEach { group ->
-                        Text(
-                            group.name,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.addRssImagesToGroup(
-                                        article, selected.toList(), group.id, downloadHeaders
-                                    )
-                                    showGroupPicker = false
-                                }
-                                .padding(vertical = 12.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+        GroupPickerDialog(
+            groups = groups,
+            onDismiss = { showGroupPicker = false },
+            onPick = { groupId ->
+                showGroupPicker = false
+                viewModel.addRssImagesToGroup(
+                    article, selected.toList(), groupId, downloadHeaders
+                )
+            },
+            onCreateGroup = { creatingGroup = true },
+        )
+    }
+    if (creatingGroup) {
+        CreateGroupDialog(
+            name = newGroupName,
+            onNameChange = { newGroupName = it },
+            onConfirm = {
+                val name = newGroupName.trim()
+                creatingGroup = false
+                newGroupName = ""
+                showGroupPicker = false
+                if (name.isNotEmpty() && selected.isNotEmpty()) {
+                    viewModel.createGroupAndOpen(name) { newId ->
+                        if (newId > 0L) {
+                            viewModel.addRssImagesToGroup(
+                                article, selected.toList(), newId, downloadHeaders,
+                            )
+                        }
                     }
                 }
             },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showGroupPicker = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            }
+            onDismiss = {
+                creatingGroup = false
+                newGroupName = ""
+            },
         )
     }
 }
@@ -1821,8 +2057,9 @@ private fun rssStatusText(
         return stringResource(R.string.rss_browse_source)
     }
     if (source.lastFetchAt <= 0L) return stringResource(R.string.online_never_updated)
-    val info = OnlineSourceRules.decodeResult(source.lastResult)
-        ?: return stringResource(R.string.online_never_updated)
+    // 用调用方 remember 好的结果码：原来这里又把 lastResult 解了一遍，
+    // 而上面刚算过的那个结果被丢掉了（卡片每重组一次就白解两次）。
+    val info = decoded ?: return stringResource(R.string.online_never_updated)
     return if (info.isError) {
         stringResource(R.string.online_status_error, onlineErrorText(info.reason))
     } else if (info.added > 0) {
@@ -1865,13 +2102,32 @@ private fun RssPickerTile(
             )
             .clickable(onClick = onClick)
     ) {
-        AsyncImage(
-            // 全屏看图：不限制解码尺寸。
-            model = imageRequest(context, url, referer, headers, sizePx = 0),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        // 视频条目（图片 API 源的 acg 分类）：整张图会被播放器渲染成黑块，
+        // 这里放一块"视频 + 时长未知"的占位，用户不会以为图挂了。
+        val isVideo = com.wallpaperswitcher.engine.ImageApiRules.isVideoUrl(url)
+        if (isVideo) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.PlayCircleOutline,
+                    contentDescription = stringResource(R.string.rss_api_video_item),
+                    tint = LocalAccentColor.current,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+        } else {
+            AsyncImage(
+                // 全屏看图：不限制解码尺寸。
+                model = imageRequest(context, url, referer, headers, sizePx = 0),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         if (selected) {
             // 选中：轻压暗 + 强调色实心角标（与分组网格、美人图选择器同一套）。
             Box(

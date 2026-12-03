@@ -70,12 +70,19 @@ object OnlineSync {
         } ?: return@withContext Report.error("missing")
         if (!source.enabled) return@withContext Report.error("disabled")
 
+        // 存过密码却解不出来（清除数据 / 换机恢复配置）：直接按"凭据失效"结束，
+        // 绝不用空密码去撞 401，否则界面只会显示"账号或密码错误"。
+        if (OnlineSecretStore.isCredentialLost(source.passwordCipher)) {
+            return@withContext finish(db, source, Report.error("credential_lost"))
+        }
         val password = OnlineSecretStore.decrypt(source.passwordCipher)
-        val groupId = try {
-            resolveTargetGroup(context, db, source)
-        } catch (t: Throwable) {
-            AppLog.e(TAG, "Online source $sourceId: no target group", t)
-            return@withContext finish(db, source, Report.error("storage"))
+        // **绝不自动建组**：目标分组不存在（用户删掉了 / 从没选过）就跳过本次同步，
+        // 记下 `no_group` 让设置页提示重新选择。以前这里会新建「在线壁纸」，
+        // 用户删一次它就复活一次。
+        val groupId = existingGroupId(db, source)
+        if (groupId <= 0L) {
+            AppLog.d(TAG, "Online source $sourceId has no target group; skipping")
+            return@withContext finish(db, source, Report.error("no_group"))
         }
 
         val itemDao = db.onlineItemDao()
@@ -116,7 +123,10 @@ object OnlineSync {
                 OnlineSource.TYPE_WEBDAV -> {
                     // 网盘来源连视频一起同步；**视频不设体积上限**（用户明确要求取消），
                     // 图片仍走 100MB 上限（防止"图床"塞超大文件）。
-                    val includeVideos = onlineVideosEnabled(db)
+                    // 网盘来源固定连视频一起同步：这个开关原本有键、有实现，
+                    // 但界面上从来没有入口（用户不可能改），所以把行为写死在
+                    // 原默认值上（true），不再读一个没人能改的设置。
+                    val includeVideos = true
                     val items = OnlineFetcher.listWebDav(source, password, includeVideos)
                         .filter { it.remoteKey !in knownKeys }
                         .take(maxPerRun)
@@ -390,8 +400,8 @@ object OnlineSync {
         // 去重：同一 remoteKey 已经下过且文件还在，就直接复用 —— 浏览页反复点同一张图
         // 不该每次重下一遍（3MB 的图点三次就是 9MB 流量）。
         try {
-            val existing = db.onlineItemDao().getBySource(source.id)
-                .firstOrNull { it.remoteKey == entry.path && it.imageId > 0L }
+            val existing = db.onlineItemDao().itemByKey(source.id, entry.path)
+                ?.takeIf { it.imageId > 0L }
             if (existing != null) {
                 val image = db.wallpaperImageDao().getImageById(existing.imageId)
                 if (image != null) {
@@ -421,8 +431,10 @@ object OnlineSync {
         val groupId = if (targetGroupId > 0L) {
             targetGroupId
         } else {
-            resolveTargetGroup(context, db, source)
+            // 同步开始时已检查过一次；这里再兜底，仍然**不创建**分组。
+            existingGroupId(db, source)
         }
+        if (groupId <= 0L) return@withContext null
         val targetDir = File(context.filesDir, "online/${source.id}")
         val item = OnlineFetcher.RemoteItem(
             remoteKey = entry.path,
@@ -443,8 +455,8 @@ object OnlineSync {
             item,
         )
         if (!ok) return@withContext null
-        val row = db.onlineItemDao().getBySource(source.id)
-            .firstOrNull { it.remoteKey == item.remoteKey } ?: return@withContext null
+        val row = db.onlineItemDao().itemByKey(source.id, item.remoteKey)
+            ?: return@withContext null
         if (row.imageId <= 0L) return@withContext null
         val stored = db.wallpaperImageDao().getImageById(row.imageId) ?: return@withContext null
         moveIntoConfiguredDir(context, db, stored, entry.displayName)
@@ -570,14 +582,6 @@ object OnlineSync {
         emptySet()
     }
 
-    /** 网盘来源是否连视频一起同步（[SettingsKeys.ONLINE_VIDEO_ENABLED]，默认开）。 */
-    private suspend fun onlineVideosEnabled(db: AppDatabase): Boolean =
-        try {
-            db.settingsDao().getBool(SettingsKeys.ONLINE_VIDEO_ENABLED, true)
-        } catch (_: Throwable) {
-            true
-        }
-
     /**
      * 一轮同步/一次导入的"上下文"。
      *
@@ -656,8 +660,8 @@ object OnlineSync {
                 )
                 knownKeys.add(remoteKey)
             }
-            val existing = db.onlineItemDao().getBySource(source.id)
-                .firstOrNull { it.contentHash == hash && it.imageId > 0L }
+            val existing = db.onlineItemDao().itemByHash(source.id, hash)
+                ?.takeIf { it.imageId > 0L }
             val reused = existing?.let { db.wallpaperImageDao().getImageById(it.imageId) }
                 ?: return false
             if (reused.groupId == groupId) return true
@@ -773,9 +777,18 @@ object OnlineSync {
             AUTO_GROUP_FALLBACK
         }
         db.wallpaperGroupDao().getGroupByName(name)?.let { return it.id }
-        return db.wallpaperGroupDao().insert(
-            WallpaperGroup(name = name, isEnabled = true, target = "BOTH")
-        )
+        // **不再创建**：0 = 没有目标分组（调用方跳过本次并提示用户重新选择）。
+        return 0L
+    }
+
+    /** 该源已绑定的分组 id；没有就 0（**只查，不创建**）。 */
+    private suspend fun existingGroupId(db: AppDatabase, source: OnlineSource): Long {
+        if (source.groupId <= 0L) return 0L
+        return try {
+            if (db.wallpaperGroupDao().getGroupById(source.groupId) != null) source.groupId else 0L
+        } catch (_: Throwable) {
+            0L
+        }
     }
 
     private suspend fun finish(db: AppDatabase, source: OnlineSource, report: Report): Report {

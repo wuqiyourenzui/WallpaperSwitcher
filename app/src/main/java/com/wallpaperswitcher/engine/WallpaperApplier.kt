@@ -43,7 +43,7 @@ object WallpaperApplier {
      */
     suspend fun rotatePrefs(dao: SettingsDao): Pair<Boolean, Boolean> {
         val enabled = try {
-            dao.getBool(SettingsKeys.ROTATE_MISMATCH_ENABLED, true)
+            dao.getBool(SettingsKeys.ROTATE_MISMATCH_ENABLED, false)
         } catch (_: Exception) {
             true
         }
@@ -291,6 +291,16 @@ object WallpaperApplier {
             return true
         }
 
+        // ===== 原样直传（不 resave）=====
+        // 只有当媒体是**没被改过的 JPEG**（无需烘焙 EXIF 旋转、无需补 90° 方向）时
+        // 才走这条：把文件字节直接交给 WallpaperManager.setStream，
+        // 不做 decode→JPEG 重编码 —— 原图的量化表/色度细节完整保留。
+        // 任何不满足或失败的情况都退回下面的解码+编码老路径，所以不会牺牲成功率。
+        if (tryPassThroughJpeg(context, image, which, rotateMismatch, rotateClockwise)) {
+            AppLog.d(TAG, "Static wallpaper passed through untouched JPEG: ${image.displayName}")
+            return true
+        }
+
         val bitmap = loadMediaBitmapWithTimeout(context, image, rotateMismatch, rotateClockwise)
         if (bitmap == null) {
             AppLog.e(TAG, "No bitmap for: ${image.displayName} uri=${LogText.short(image.uri)}")
@@ -353,6 +363,86 @@ object WallpaperApplier {
      * Any failure on the new path falls back to [WallpaperManager.setBitmap]
      * so a wallpaper write never depends on the encoding succeeding.
      */
+    /**
+     * 把**未经改动的 JPEG 文件**直接交给系统，避免 decode → JPEG 重编码。
+     *
+     * 这条路径解决的问题：原来每设一次静态壁纸都会把原图重新编码成
+     * `WALLPAPER_JPEG_QUALITY` 的 JPEG —— 相当于每次设壁纸都"再压一遍"。
+     * 原图是 JPEG 且不需要旋转/补方向时，直接传原始字节既更快也更清晰。
+     *
+     * 不满足条件（非 JPEG、需要烘焙 EXIF 旋转、需要补 90°、读不到文件、
+     * setStream 抛异常或被系统拒绝）时返回 false，调用方走老路径。
+     */
+    private fun tryPassThroughJpeg(
+        context: Context,
+        image: WallpaperImage,
+        which: Int,
+        rotateMismatch: Boolean,
+        rotateClockwise: Boolean,
+    ): Boolean {
+        if (image.mediaType != MediaTypes.IMAGE) return false
+        if (image.rotationDegrees != 0) return false
+        // 需要"补 90°"时必然要重新编码（旋转不能靠传字节完成）。
+        if (image.width > 0 && image.height > 0) {
+            val metrics = BitmapUtils.getScreenMetrics(context)
+            if (BitmapUtils.wantsQuarterTurn(
+                    image.width, image.height,
+                    metrics.widthPixels, metrics.heightPixels,
+                    rotateMismatch,
+                )
+            ) {
+                return false
+            }
+        }
+        val uri = try {
+            android.net.Uri.parse(image.uri)
+        } catch (_: Throwable) {
+            return false
+        }
+        return try {
+            val manager = WallpaperManager.getInstance(context)
+            val stream = if (uri.scheme == "file") {
+                val path = uri.path ?: return false
+                val file = java.io.File(path)
+                if (!file.isFile) return false
+                if (!looksLikeJpegFile(file)) return false
+                java.io.FileInputStream(file)
+            } else {
+                // content:// : READ 权限由 SAF 授予；不是 JPEG 就不冒险。
+                val input = context.contentResolver.openInputStream(uri) ?: return false
+                val head = java.io.BufferedInputStream(input)
+                head.mark(8)
+                if (!looksLikeJpegStream(head)) {
+                    try { head.close() } catch (_: Throwable) {}
+                    return false
+                }
+                head.reset()
+                head
+            }
+            stream.use { manager.setStream(it, null, false, which) }
+            true
+        } catch (t: Throwable) {
+            AppLog.d(TAG, "pass-through failed (${t.javaClass.simpleName}); re-encoding instead")
+            false
+        }
+    }
+
+    /** 文件头是 SOI（`FF D8 FF`）说明是 JPEG —— 只有它才能原样直传。 */
+    private fun looksLikeJpegFile(file: java.io.File): Boolean = try {
+        java.io.FileInputStream(file).use { looksLikeJpegStream(it) }
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun looksLikeJpegStream(input: java.io.InputStream): Boolean = try {
+        val head = ByteArray(3)
+        val read = input.read(head)
+        read == 3 && head[0] == 0xFF.toByte() &&
+            head[1] == 0xD8.toByte() && head[2] == 0xFF.toByte()
+    } catch (_: Throwable) {
+        false
+    }
+
     private fun writeWallpaper(
         manager: WallpaperManager,
         bitmap: Bitmap,
@@ -790,6 +880,8 @@ object WallpaperApplier {
         // behind would make every following tick retry the same broken file).
         // The media is retried on the next pass; the row itself is kept unless
         // the file is really gone (see dropIfGone).
+        // 只推进游标：PICK_SEQ / 洗牌行在下面成功分支的事务里，所以写盘失败时
+        // 游标已前进而 pick 序号未动 —— 有意如此，避免坏文件钉住整个屏。
         dao.setLong(lastIdKey, image.id)
         // If this very media is already on that screen (small library, one-item
         // deck, shuffle wrap) re-decoding and re-writing it changes nothing and

@@ -64,8 +64,21 @@ class FloatingSwitchButton private constructor(context: Context) {
         private const val TAG = "FloatingSwitchButton"
         // Touch target (48dp = Android's minimum comfortable target), while the
         // visible circle is smaller and sits inside it.
-        private const val BUTTON_SIZE_DP = 48
-        private const val VISUAL_SIZE_DP = 40
+        /** 默认触摸区（48dp = Android 建议的最小点击尺寸），可由设置改成 36–72。 */
+        private const val DEFAULT_SIZE_DP = 48
+        const val MIN_SIZE_DP = 36
+        const val MAX_SIZE_DP = 72
+        /** 可见圆 = 触摸区的 5/6（48 → 40dp），跟着尺寸一起缩放。 */
+        private const val VISUAL_RATIO = 5f / 6f
+        /**
+         * 双击窗口：两次 **按下** 的间隔在这之内才算双击。
+         *
+         * 250ms（以前 350ms，且另有一条 800ms 的"补救窗口"）。那条补救窗口是
+         * 「连续快速单击想连切两张，结果退回上一张」的直接原因：第一下切完、
+         * 800ms 内的第二下都会被当成双击的第二下。现在**只按 250ms 判双击**，
+         * 单次点击只为其等待 250ms，超过就是两次独立的"下一张"。
+         */
+        internal const val DOUBLE_TAP_MS = 250L
         private const val DRAG_SLOP_PX = 8f
         private const val EDGE_MARGIN_DP = 24
         private const val BOTTOM_MARGIN_DP = 120
@@ -128,6 +141,30 @@ class FloatingSwitchButton private constructor(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var button: View? = null
+
+    /** 触摸区尺寸（dp）。设置里可调，见 [setSizeDp]。 */
+    private var sizeDp = DEFAULT_SIZE_DP
+
+    /**
+     * 已应用的可见圆直径（px）。
+     *
+     * [applySize] 用它判断"尺寸真的变了吗"：以前拿 `circleView.width` 比，而
+     * 隐藏（GONE）时这个值是 0 —— 于是每次回到桌面显示都会白跑一次
+     * `updateViewLayout`（窗口重排），正是会闪一下的来源。
+     */
+    private var appliedVisualPx = 0
+
+    /** 上一次"按下"的时间：用来在 [DOUBLE_TAP_MS] 内识别双击。 */
+    private var lastDownAt = 0L
+
+    /** 这一次按下是否已经判定为"双击的第二下"。 */
+    private var downIsSecondTap = false
+
+    /** 第一下的那次"下一张"是否已经真的执行过（仅用于诊断日志）。 */
+    private var singleTapFired = false
+
+    /** 延迟执行的单击（双击到来时取消它）。 */
+    private var pendingSingleTap: Runnable? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var circleView: FrameLayout? = null
     private var labelView: TextView? = null
@@ -160,6 +197,12 @@ class FloatingSwitchButton private constructor(context: Context) {
     /** Last content written to the log, so a slider drag cannot spam it. */
     private var loggedContent: FloatingButtonContent? = null
 
+    /** 自定义图片的最低不透明度（低于这个值图片等于看不见）。 */
+    private val IMAGE_ALPHA_FLOOR = 0.45f
+
+    /** 超过这个体积的自定义图片不再整张读进内存，退回两次打开解码。 */
+    private val MAX_IN_MEMORY_BYTES = 48L * 1024 * 1024
+
     private var colorArgb: Int = DEFAULT_COLOR
     private var opacityPercent: Int = DEFAULT_OPACITY
     private var textValue: String? = FloatingButtonContentPolicy.DEFAULT_TEXT
@@ -181,9 +224,15 @@ class FloatingSwitchButton private constructor(context: Context) {
     private fun buildTextColor(opacityPercent: Int): Int =
         (alphaFor(opacityPercent) shl 24) or 0x00FFFFFF
 
-    /** Rest/full opacity for a custom picture, mirroring the label's alpha. */
+    /**
+     * 自定义图片的不透明度。
+     *
+     * 不再跟着圆底一比一（圆底是"淡淡的底"，图片是"内容"）：用户把滑块拉到
+     * 10~16% 时，圆底还看得出轮廓，图片却整个融进壁纸，看起来就是"设置了图片
+     * 但悬钮里什么都没有"。所以给图片一个下限，淡背景 + 看得清的图标。
+     */
     private fun imageAlpha(opacityPercent: Int): Float =
-        opacityPercent.coerceIn(1, 100) / 100f
+        (opacityPercent.coerceIn(1, 100) / 100f).coerceAtLeast(IMAGE_ALPHA_FLOOR)
 
     /** True while the overlay window is attached and shown. */
     val isShown: Boolean
@@ -232,6 +281,8 @@ class FloatingSwitchButton private constructor(context: Context) {
                 }
                 AppLog.d(TAG, "Floating button shown (id=${System.identityHashCode(this)})")
             }
+            // 窗口复用：把当前设置的大小再对一次（用户改过大小 / 进程里换过设置）。
+            applySize()
             return
         }
         if (!Settings.canDrawOverlays(appContext)) {
@@ -239,13 +290,12 @@ class FloatingSwitchButton private constructor(context: Context) {
             return
         }
         val density = appContext.resources.displayMetrics.density
-        val sizePx = (BUTTON_SIZE_DP * density).toInt()
-        val visualPx = (VISUAL_SIZE_DP * density).toInt()
-        val marginPx = ((BUTTON_SIZE_DP - VISUAL_SIZE_DP) / 2 * density).toInt()
+        val sizePx = (sizeDp * density).toInt()
+        val visualPx = (sizeDp * VISUAL_RATIO * density).toInt()
         val initialLabel = FloatingButtonContentPolicy.clampText(textValue)
         val label = TextView(appContext).apply {
             text = initialLabel
-            textSize = FloatingButtonContentPolicy.textSizeSp(initialLabel)
+            textSize = scaledTextSp(initialLabel)
             setTextColor(restTextColor)
             gravity = Gravity.CENTER
             maxLines = 1
@@ -283,11 +333,12 @@ class FloatingSwitchButton private constructor(context: Context) {
         circleView = circle
         applyContent()
         val view = FrameLayout(appContext).apply {
+            // 圆用 gravity 居中 + 固定宽高：以前用四边 margin 把一个更小的圆"挤"在
+            // 中间，任何一次重排（按下/系统重新测量）都可能把它按旧尺寸再放一次，
+            // 用户看到的就是"调到最大后一按就变小"。
             addView(
                 circle,
-                FrameLayout.LayoutParams(visualPx, visualPx).apply {
-                    setMargins(marginPx, marginPx, marginPx, marginPx)
-                }
+                FrameLayout.LayoutParams(visualPx, visualPx, Gravity.CENTER),
             )
         }
         val lp = WindowManager.LayoutParams(
@@ -298,7 +349,6 @@ class FloatingSwitchButton private constructor(context: Context) {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            val displayMetrics = appContext.resources.displayMetrics
             // 屏幕真实尺寸（含状态栏/导航栏），不是应用窗口高度：MIUI 上
             // resources.displayMetrics 给的是应用可用高度，用它当上限会导致
             // 悬浮按钮永远拖不到屏幕下方（用户报告）。
@@ -325,6 +375,7 @@ class FloatingSwitchButton private constructor(context: Context) {
             windowManager.addView(view, lp)
             button = view
             layoutParams = lp
+            appliedVisualPx = visualPx
             AppLog.d(TAG, "Floating button shown (id=${System.identityHashCode(this)})")
         } catch (e: Exception) {
             AppLog.e(TAG, "Failed to show floating button", e)
@@ -437,6 +488,72 @@ class FloatingSwitchButton private constructor(context: Context) {
     }
 
     /**
+     * 设置按钮大小（触摸区 dp，[MIN_SIZE_DP]–[MAX_SIZE_DP]）。
+     *
+     * 窗口已经挂着时立刻按新尺寸重排（窗口宽高 + 可见圆 + 标签字号），
+     * 不需要重启引擎；还没挂窗口时就只记下来，[showOnDesktop] 会用新尺寸创建。
+     */
+    fun setSizeDp(dp: Int) {
+        val clamped = dp.coerceIn(MIN_SIZE_DP, MAX_SIZE_DP)
+        if (clamped == sizeDp) return
+        sizeDp = clamped
+        applySize()
+    }
+
+    /** 标签字号：基准字号随按钮大小等比缩放（48dp 为基准）。 */
+    private fun scaledTextSp(label: String?): Float =
+        FloatingButtonContentPolicy.textSizeSp(label.orEmpty()) *
+            (sizeDp.toFloat() / DEFAULT_SIZE_DP)
+
+    /** 把当前 [sizeDp] 应用到已经存在的窗口与圆上（还没显示时什么也不做）。 */
+    private fun applySize() {
+        val lp = layoutParams ?: return
+        val host = button ?: return
+        val density = appContext.resources.displayMetrics.density
+        val sizePx = (sizeDp * density).toInt()
+        val visualPx = (sizeDp * VISUAL_RATIO * density).toInt()
+        // 尺寸没变就别碰窗口：每次点击/每次设置表失效都来一次 updateViewLayout，
+        // 在部分 ROM 上会触发重新测量，看起来就是"点几下尺寸就变了"。
+        if (lp.width == sizePx && lp.height == sizePx &&
+            appliedVisualPx == visualPx
+        ) {
+            return
+        }
+        try {
+            lp.width = sizePx
+            lp.height = sizePx
+            val screen = screenSizePx()
+            lp.x = lp.x.coerceIn(0, (screen.x - sizePx).coerceAtLeast(0))
+            lp.y = lp.y.coerceIn(0, (screen.y - sizePx).coerceAtLeast(0))
+            windowManager.updateViewLayout(host, lp)
+            circleView?.let { circle ->
+                val params = (circle.layoutParams as? FrameLayout.LayoutParams)
+                    ?: FrameLayout.LayoutParams(visualPx, visualPx, Gravity.CENTER)
+                params.width = visualPx
+                params.height = visualPx
+                params.gravity = Gravity.CENTER
+                circle.layoutParams = params
+                circle.requestLayout()
+            }
+            labelView?.let {
+                it.textSize = scaledTextSp(it.text?.toString())
+                it.requestLayout()
+            }
+            appliedVisualPx = visualPx
+            // 自定义图片是按当时的可见圆尺寸采样解码的（见 loadImage）：
+            // 改大以后不重新解码就会发虚，改小则白占内存。让 applyContent()
+            // 重新走一次加载即可（activeImageUri 置空 = 强制重解码）。
+            if (activeImageUri != null) {
+                activeImageUri = null
+                applyContent()
+            }
+            AppLog.d(TAG, "size -> ${sizeDp}dp")
+        } catch (t: Exception) {
+            AppLog.d(TAG, "applySize failed: ${t.message}")
+        }
+    }
+
+    /**
      * Live-update the button content: a custom picture (which replaces the
      * label) or the text label. No window rebuild, so the desktop updates as
      * soon as the user picks a picture or types a label.
@@ -480,10 +597,27 @@ class FloatingSwitchButton private constructor(context: Context) {
         when (content) {
             is FloatingButtonContent.Image -> {
                 // A picture REPLACES the label (user requirement).
-                label.visibility = View.GONE
-                label.text = ""
-                if (activeImageUri != content.uri) {
+                //
+                // 判据是"这张图**真的在 ImageView 里**"，不是"uri 字符串相同"：
+                // 以前只比字符串，一旦某次加载的结果被丢弃（窗口重建、并发刷新），
+                // activeImageUri 已经是这个 uri，后续每次 applyContent 都认为
+                // "已经加载过"而跳过 —— 按钮就永久空白（用户报告）。
+                val alreadyShown = activeImageUri == content.uri &&
+                    picture.drawable != null &&
+                    picture.visibility == View.VISIBLE
+                if (alreadyShown) {
+                    label.visibility = View.GONE
+                    label.text = ""
+                } else {
                     activeImageUri = content.uri
+                    // 加载期间保留文字占位：以前先把 label 设 GONE 再异步解码，
+                    // 那几十~几百毫秒里按钮是个空圆。
+                    if (picture.drawable == null) label.visibility = View.VISIBLE
+                    AppLog.d(
+                        TAG,
+                        "image load start: drawable=${picture.drawable != null} " +
+                            "active=$activeImageUri",
+                    )
                     loadImage(content.uri)
                 }
             }
@@ -494,7 +628,7 @@ class FloatingSwitchButton private constructor(context: Context) {
                 picture.visibility = View.GONE
                 label.visibility = View.VISIBLE
                 label.text = content.value
-                label.textSize = FloatingButtonContentPolicy.textSizeSp(content.value)
+                label.textSize = scaledTextSp(content.value)
                 label.setTextColor(restTextColor)
             }
         }
@@ -506,12 +640,22 @@ class FloatingSwitchButton private constructor(context: Context) {
      * multi-megabyte bitmap) and install it on the main thread.
      */
     private fun loadImage(uriStr: String) {
-        val targetPx = (VISUAL_SIZE_DP * appContext.resources.displayMetrics.density)
+        val targetPx = (sizeDp * VISUAL_RATIO * appContext.resources.displayMetrics.density)
             .toInt()
             .coerceAtLeast(1)
         val requested = uriStr
         Thread({
-            val bitmap = decodeSampled(uriStr, targetPx)
+            var bitmap = decodeSampled(uriStr, targetPx)
+            if (bitmap == null) {
+                // documents provider 偶发读失败（忙 / 权限瞬时不可用）：隔一会儿再试
+                // 一次。以前一次失败就永久回落文字（failedImageUri），用户看到的是
+                // "图片有时候就没了"。
+                try {
+                    Thread.sleep(500)
+                } catch (_: InterruptedException) {
+                }
+                bitmap = decodeSampled(uriStr, targetPx)
+            }
             mainHandler.post {
                 if (activeImageUri != requested) {
                     // A newer pick (or a text label) won while this decoded.
@@ -537,6 +681,16 @@ class FloatingSwitchButton private constructor(context: Context) {
                 picture.setImageBitmap(bitmap)
                 picture.alpha = imageAlpha(opacityPercent)
                 picture.visibility = View.VISIBLE
+                // 图到了才收起文字占位。
+                labelView?.let {
+                    it.visibility = View.GONE
+                    it.text = ""
+                }
+                AppLog.d(
+                    TAG,
+                    "image applied ${bitmap.width}x${bitmap.height} " +
+                        "alpha=${picture.alpha} ${LogText.short(requested)}",
+                )
             }
         }, "FloatingButtonImage").apply { isDaemon = true }.start()
     }
@@ -573,28 +727,74 @@ class FloatingSwitchButton private constructor(context: Context) {
         }
     }
 
+    /**
+     * Bounds + sample-size decode.
+     *
+     * **只打开一次输入流**：老实现先 open 一次读尺寸、再 open 一次解码，而 MIUI
+     * 文件管理器的 documents provider 第二次 open 偶发失败，于是图片时有时无。
+     * 现在整张读进内存再解两次（几十 MB 以内），超过 [MAX_IN_MEMORY_BYTES] 才退回
+     * 两次打开的老路，避免 50MP 原图把内存顶爆。
+     */
     private fun decodeSampled(uriStr: String, targetPx: Int): Bitmap? {
         return try {
             val uri = Uri.parse(uriStr)
+            val bytes = try {
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(chunk)
+                        if (read < 0) break
+                        total += read
+                        if (total > MAX_IN_MEMORY_BYTES) return decodeSampledTwoPass(uri, targetPx)
+                        buffer.write(chunk, 0, read)
+                    }
+                    buffer.toByteArray()
+                }
+            } catch (t: Throwable) {
+                AppLog.w(
+                    TAG,
+                    "Floating button image open failed: ${LogText.short(uriStr)} " +
+                        "${t.javaClass.simpleName}",
+                )
+                null
+            }
+            if (bytes == null || bytes.isEmpty()) return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            appContext.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, bounds)
-            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (bounds.outWidth / (sample * 2) >= targetPx &&
-                bounds.outHeight / (sample * 2) >= targetPx
-            ) {
-                sample *= 2
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, targetPx)
             }
-            val options = BitmapFactory.Options().apply { inSampleSize = sample }
-            appContext.contentResolver.openInputStream(uri)?.use {
-                BitmapFactory.decodeStream(it, null, options)
-            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
         } catch (t: Throwable) {
             AppLog.w(TAG, "Floating button image load failed: ${LogText.short(uriStr)} ${t.message}")
             null
         }
+    }
+
+    /** 超大图（> [MAX_IN_MEMORY_BYTES]）退回"两次打开"的旧路径。 */
+    private fun decodeSampledTwoPass(uri: Uri, targetPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, targetPx)
+        }
+        return appContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        }
+    }
+
+    private fun sampleSizeFor(width: Int, height: Int, targetPx: Int): Int {
+        var sample = 1
+        while (width / (sample * 2) >= targetPx && height / (sample * 2) >= targetPx) {
+            sample *= 2
+        }
+        return sample
     }
 
     private fun handleTouch(v: View, event: MotionEvent): Boolean {
@@ -605,6 +805,25 @@ class FloatingSwitchButton private constructor(context: Context) {
                 lastRawX = x
                 lastRawY = y
                 dragging = false
+                // 双击判定放在**按下**这一拍：抬起时刻容易受手指停留影响，
+                // 上一版按抬起算，手慢一点（300–400ms）就被当成两次单击 → 连切两张。
+                val downAt = android.os.SystemClock.elapsedRealtime()
+                val sinceDown = if (lastDownAt == 0L) Long.MAX_VALUE else downAt - lastDownAt
+                // 只有"两下按下间隔 <= [DOUBLE_TAP_MS]"才算双击。
+                //
+                // 以前还允许"第一下已经执行后的 800ms 内"算双击（补救手慢的
+                // 双击），代价是**连续快速单击会被吞成一次退回**：按快了就退回
+                // 上一张（用户报告）。现在取消补救：超过 250ms 就是两次独立切换。
+                downIsSecondTap = sinceDown <= DOUBLE_TAP_MS
+                if (downIsSecondTap) {
+                    // 第二下来了：把第一下排队的那次"下一张"撤掉（若还没执行）。
+                    singleTapFired = false
+                    lastDownAt = 0L
+                    pendingSingleTap?.let { v.removeCallbacks(it) }
+                    pendingSingleTap = null
+                } else {
+                    lastDownAt = downAt
+                }
                 // 手指在按钮内的落点：拖动时用"手指绝对位置 - 落点"直接摆放窗口，
                 // 按钮就会严格跟着手指（增量累加在部分 ROM 上会因为坐标口径不同
                 // 而漂移，用户报告"移动位置和手指位置不一致"）。
@@ -693,12 +912,24 @@ class FloatingSwitchButton private constructor(context: Context) {
                     )
                 }
                 if (!dragging) {
-                    // Every tap switches. Rate limiting lives in the engine, which
-                    // coalesces triggers that arrive while a switch is running into
-                    // ONE pending switch (see requestSwitch) - so a burst cannot
-                    // pile up decodes, and no tap is silently dropped. The old
-                    // 250ms window here swallowed 105 of 295 taps in the tablet log.
-                    performSwitch(v)
+                    if (downIsSecondTap) {
+                        // 双击的第二下：立刻退上一张。
+                        downIsSecondTap = false
+                        performPrevious(v)
+                    } else {
+                        // 第一下：等窗口过去再执行"下一张"（期间来了第二下就撤掉）。
+                        pendingSingleTap?.let { v.removeCallbacks(it) }
+                        val action = Runnable {
+                            pendingSingleTap = null
+                            // 第一下已经执行：清掉"上一次按下"，这样紧接着的第二下
+                            // 不会再被当成上一拍的双击（否则仍是"退回上一张"）。
+                            lastDownAt = 0L
+                            singleTapFired = true
+                            performSwitch(v)
+                        }
+                        pendingSingleTap = action
+                        v.postDelayed(action, DOUBLE_TAP_MS)
+                    }
                 }
                 return true
             }
@@ -726,6 +957,43 @@ class FloatingSwitchButton private constructor(context: Context) {
             labelView?.setTextColor(restTextColor)
             imageView?.alpha = imageAlpha(opacityPercent)
         } catch (_: Exception) {}
+    }
+
+    /**
+     * 快速双击：回到上一张壁纸。
+     *
+     * 没有历史（刚装好/刚重启）时退回普通切换 —— 双击永远要有个能看见的结果，
+     * 而不是"点了没反应"。
+     */
+    private fun performPrevious(v: View) {
+        AppLog.d(TAG, "Floating button double tap -> previous")
+        try {
+            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        } catch (_: Exception) {}
+        val accepted = if (LiveWallpaperService.engineRunning) {
+            LiveWallpaperService.requestPreviousFromOutside()
+        } else {
+            false
+        }
+        if (!accepted) {
+            // 没有可退的历史（刚装 / 只有一张）时**不切图**，只提示一句：
+            // 以前这里退回"下一张"，看起来就是"双击又往前切了一张"，
+            // 反而让人以为双击坏了。
+            AppLog.d(TAG, "previous not available (no history) -> hint only")
+        }
+        // 给一句可见的反馈：既让用户知道双击被识别了，也方便排查
+        // （双击后什么都没出现 = 手势没被当成双击）。
+        try {
+            com.wallpaperswitcher.wallpaper.HintOverlay.show(
+                appContext,
+                appContext.getString(
+                    if (accepted) com.wallpaperswitcher.R.string.floating_previous_ok
+                    else com.wallpaperswitcher.R.string.floating_previous_none
+                ),
+                900L,
+            )
+        } catch (_: Throwable) {
+        }
     }
 
     private fun performSwitch(v: View) {

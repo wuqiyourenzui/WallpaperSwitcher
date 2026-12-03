@@ -46,15 +46,22 @@ object ArchiveImport {
      * 先写盘再发现 —— 一个被恶意构造 / 损坏的包头可以声明 TB 级的膨胀体积。
      */
     private const val MAX_ENTRY_BYTES = 4L * 1024 * 1024 * 1024
+    /**     * 逐块拷贝一个 zip 条目，硬上限 [limit] 字节。     *     * `ZipInputStream` 对流式写入（data descriptor）的条目返回 `size = -1`，     * 上面那句 declared 检查对它们无效；这个循环才是唯一真实的上限。     * 返回实际写入字节数（被截断时等于 [limit]）。     */    private fun copyEntryBounded(zip: ZipInputStream, out: java.io.OutputStream, limit: Long): Long {        val buf = ByteArray(64 * 1024)        var total = 0L        while (total < limit) {            val n = try { zip.read(buf) } catch (_: Throwable) { -1 }            if (n <= 0) break            val room = limit - total            val write = if (n.toLong() > room) room.toInt() else n            out.write(buf, 0, write)            total += write            if (write < n) break        }        return total    }
 
-    /** 包内路径里不该被当成媒体的噪音。 */
-    private fun isJunkEntry(path: String): Boolean {
+    /** 包内路径里不该被当成媒体的噪音（网盘压缩包浏览同样用这套）。 */
+    internal fun isJunkEntry(path: String): Boolean {
         val p = path.replace('\\', '/')
         if (p.startsWith("__MACOSX/") || p.contains("/__MACOSX/")) return true
         if (p.endsWith("/")) return true
         val leaf = p.substringAfterLast('/')
         // ._foo 是 macOS 的资源分支文件，不是真媒体。
-        if (leaf.startsWith("._") || leaf == ".DS_Store" || leaf == "Thumbs.db") return true
+        if (leaf == "Thumbs.db") return true
+        // 与文件夹扫描同一套：任何一段路径以 "." 开头都算隐藏（`.DS_Store`、`._001.jpg`、
+        // `.trashed-…`、`.thumbnails/` 全覆盖）。原来只挡了 ._ 与 .DS_Store。
+        // "." 和 ".." 是路径占位符，不是隐藏文件：带 "./" 前缀的包很常见，
+        // 以前会把整包条目都判成隐藏，列表直接全空。
+        val segments = p.split('/').filter { it.isNotEmpty() && it != "." && it != ".." }
+        if (segments.any { MediaTypes.isHiddenName(it) }) return true
         return false
     }
 
@@ -102,12 +109,13 @@ object ArchiveImport {
                         val target = uniqueName(rootDir, leaf, used)
                         try {
                             target.outputStream().buffered().use { out ->
-                                val copied = zip.copyTo(out)
+                                val copied = copyEntryBounded(zip, out, MAX_ENTRY_BYTES)
                                 written += copied
                                 onProgress(written)
                             }
                             // 空文件 / 写坏的文件不入库：入库后只会变成一张破图。
-                            if (target.length() <= 0L) {
+                            // 撞到上限说明条目被截断（declared = -1 的流式条目），同样不入库。
+                            if (target.length() <= 0L || target.length() >= MAX_ENTRY_BYTES) {
                                 target.delete()
                                 failed++
                             } else {
@@ -140,7 +148,7 @@ object ArchiveImport {
      * `a.jpg` → `a (2).jpg` → `a (3).jpg`。用 `名字 (n).ext` 而不是加哈希前缀，
      * 是因为这些名字会直接显示在分组里。
      */
-    private fun uniqueName(rootDir: File, leaf: String, used: MutableSet<String>): File {
+    internal fun uniqueName(rootDir: File, leaf: String, used: MutableSet<String>): File {
         val base = leaf.substringBeforeLast('.', leaf).ifBlank { "media" }
         val ext = leaf.substringAfterLast('.', "")
         val suffix = if (ext.isBlank()) "" else ".$ext"

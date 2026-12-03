@@ -1,5 +1,7 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiButton
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -29,13 +31,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -69,7 +71,14 @@ private const val MAX_SNOOZE_MINUTES = 7L * 24 * 60
 fun HomeScreen(
     viewModel: WallpaperViewModel,
     onGroupClick: (Long) -> Unit,
-    /** 卡片上的「浏览」小按钮：进大图预览（点卡片仍然是进分组网格）。 */
+    /**
+     * 首页是不是"当前真正显示的那一页"。
+     *
+     * 四个顶层 Tab 是常驻组合的（见 WallpaperSwitcherApp 的 TabSlot）：不在前台时
+     * 它们照样活在同一棵组合树上。下面的两个轮询按它关掉 —— 用户在别的页面滑动时，
+     * 首页还在每 5 秒查一次库、写一次状态，白花的是可见页那一帧的时间。
+     */
+    active: Boolean = true,
 ) {
     // Single combined state: entering the home screen subscribes to ONE flow
     // and recomposes once, instead of once per Room-backed flow (the media
@@ -84,13 +93,34 @@ fun HomeScreen(
     // its five-flow overload, and its "已暂停到 HH:mm" line recomposes on its
     // own with this flow.
     val pauseUntil by viewModel.pauseUntil.collectAsStateWithLifecycle()
-    // 首页内嵌「下一张」预览：读 VM 里同一份只读结果（不影响轮换游标）。
-    val nextPreview by viewModel.previewImage.collectAsStateWithLifecycle()
+    // 首页内嵌「下一张」预览：这里**只传 StateFlow**，不在页面层 collect。
+    // 页面层 collect 的话，每 5 秒一次刷新会让整个首页（LazyColumn 的所有 item）
+    // 重组一遍；下沉到卡片内部后只有那张卡重组。
+    // 素材 uri -> 已解码缩略图的宽高比。放在**页面**层而不是卡片里：页头是一个
+    // LazyColumn item，滚出视野就被销毁了；比例跟着卡片走的话，每次滑回顶部都会
+    // 先按 16:9 画一遍、解码完再跳成真实比例（页头高度一变，下面的卡片整体位移）。
+    val previewAspectCache = remember { HashMap<String, Float>() }
+    // 整页滚动的状态：下面两个轮询都要看它（滚动中不做后台刷新，见各自注释）。
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val lifecycleOwner = LocalLifecycleOwner.current
     // 每 5 秒刷新一次「下一张」：定时/播完切换会让它变化，卡上必须是当前那张。
-    LaunchedEffect(Unit) {
-        while (true) {
-            viewModel.refreshNextPreview()
-            kotlinx.coroutines.delay(5_000)
+    // 但只在「首页在前台 + 页头可见 + 没在滚动」时刷：滚到下面时这张卡根本看不见，
+    // 刷新只是白白排一次 Room 查询 + 一次 Coil 请求；而落在滑动帧上的那次状态写入
+    // 会连带动页头重组、缩略图重新入队，观感就是"滑到一半顿一下"。
+    LaunchedEffect(lifecycleOwner, active) {
+        if (!active) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                // 对话框（全屏预览）开着的时候也不刷新：用户正盯着那张图，
+                // 后台把 _previewImage 换掉会让他看到的和按下"设为壁纸"的不是同一张。
+                if (!listState.isScrollInProgress &&
+                    listState.firstVisibleItemIndex == 0 &&
+                    !viewModel.previewVisible.value
+                ) {
+                    viewModel.refreshNextPreview()
+                }
+                delay(5_000)
+            }
         }
     }
     val mediaStoreRowCount = homeUiState.mediaStoreRowCount
@@ -106,18 +136,60 @@ fun HomeScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     // 分组多选：批量删除 / 批量启用。The selection map is read per card (a
     // snapshot read) so ticking one group only recomposes that card.
-    var groupSelectionMode by remember { mutableStateOf(false) }
+    // 用 MutableState 而不是裸的 `by remember`：下面的稳定回调需要在 lambda 里
+    // 写这个值（见 onLongPressGroup），委托变量不能跨闭包写入。
+    val groupSelectionModeState = remember { mutableStateOf(false) }
+    var groupSelectionMode by groupSelectionModeState
     val selectedGroupIds =
         remember { androidx.compose.runtime.snapshots.SnapshotStateMap<Long, Boolean>() }
     var confirmDeleteGroups by remember { mutableStateOf(false) }
     // 引擎运行状态要早于卡片用，所以提到 Column 之前（卡片里要显示"运行信息"）。
     var engineRunning by remember { mutableStateOf(LiveWallpaperService.engineRunning) }
 
+    // --- 列表项的稳定回调 -------------------------------------------------------
+    // 之前三个回调以 lambda 字面量的形式直接写在 items{} 里，实例每次父级重组都会
+    // 换新的；Compose 因此认为 GroupCard 的参数"变了"，屏幕上每一张卡片都要跟着
+    // 重跑一遍 body。滑动期间这类重组正好落在滑动帧上，就是"滑起来发涩"的一部分。
+    // 现在改成只捕获 State/ViewModel 方法的稳定对象，卡片只在 group / 计数 / 选中态
+    // 真正变化时才重组。
+    val openGroupRef = rememberUpdatedState(onGroupClick)
+    val onOpenGroup: (Long) -> Unit = remember {
+        { groupId: Long ->
+            if (groupSelectionModeState.value) {
+                if (selectedGroupIds.containsKey(groupId)) {
+                    selectedGroupIds.remove(groupId)
+                } else {
+                    selectedGroupIds[groupId] = true
+                }
+            } else {
+                openGroupRef.value(groupId)
+            }
+        }
+    }
+    // Long-press enters multi-select with this group ticked - the same gesture the
+    // media grid would use.
+    val onLongPressGroup: (Long) -> Unit = remember {
+        { groupId: Long ->
+            if (!groupSelectionModeState.value) {
+                selectedGroupIds.clear()
+                selectedGroupIds[groupId] = true
+                groupSelectionModeState.value = true
+            }
+        }
+    }
+    val onToggleGroupEnabled: (Long, Boolean) -> Unit = remember {
+        { groupId: Long, enabled: Boolean -> viewModel.toggleGroupEnabled(groupId, enabled) }
+    }
+    // 卡片"让位"动画的 spec：整页共用一份（见 items{} 里的 animateItemPlacement）。
+    val placeSpec = remember { HiMotion.spatial<androidx.compose.ui.unit.IntOffset>() }
+
     // 整页一个 LazyColumn：页头一个 item，分组各自 lazy item（列表滚动时页头一起滚）。
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(top = 16.dp, bottom = 96.dp)
+        // bottom 留够底栏高度 + 安全区：96dp 时最后一张卡会被底栏压住（截图可见）。
+        contentPadding = PaddingValues(top = 16.dp, bottom = 132.dp)
     ) {
         item(key = "home-header", contentType = "header") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -132,7 +204,8 @@ fun HomeScreen(
             onSnoozeUntilMorning = { viewModel.snoozeUntilMorning() },
             onResumeNow = { viewModel.resumeNow() },
             // 首页直接内嵌「下一张」预览卡（不再有「预览下一张」按钮）。
-            nextPreview = nextPreview
+            previewFlow = viewModel.previewImage,
+            previewAspectCache = previewAspectCache
         )
 
         // The live wallpaper engine is what actually receives timer /
@@ -145,7 +218,6 @@ fun HomeScreen(
         // Refresh on every ON_RESUME (e.g. after returning from the system
         // live-wallpaper picker) so the warning disappears once the engine
         // actually starts.
-        val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
@@ -160,14 +232,19 @@ fun HomeScreen(
         // foreground - MIUI kills the wallpaper process in the background. A
         // slow poll while this screen is RESUMED keeps the warning card honest
         // instead of showing a stale state until the user leaves and returns.
-        LaunchedEffect(lifecycleOwner, serviceEnabled, lockTimerEnabled) {
+        LaunchedEffect(lifecycleOwner, serviceEnabled, lockTimerEnabled, active) {
             if (!serviceEnabled && !lockTimerEnabled) return@LaunchedEffect
+            if (!active) return@LaunchedEffect
             lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 while (true) {
-                    val running = LiveWallpaperService.engineRunning
-                    if (running != engineRunning) engineRunning = running
-                    val missing = !MediaProbe.hasReadMediaPermission(context)
-                    if (missing != mediaPermissionMissing) mediaPermissionMissing = missing
+                    // 滚动中不写状态：engineRunning / 权限缺失这两个值会驱动页头里
+                    // 警告卡的展开收起，在滑动帧上改 item 高度，肉眼就是"跳一下"。
+                    if (!listState.isScrollInProgress) {
+                        val running = LiveWallpaperService.engineRunning
+                        if (running != engineRunning) engineRunning = running
+                        val missing = !MediaProbe.hasReadMediaPermission(context)
+                        if (missing != mediaPermissionMissing) mediaPermissionMissing = missing
+                    }
                     delay(ENGINE_STATE_POLL_MS)
                 }
             }
@@ -185,7 +262,7 @@ fun HomeScreen(
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(com.wallpaperswitcher.ui.theme.HiDims.CardInner),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -238,7 +315,7 @@ fun HomeScreen(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(com.wallpaperswitcher.ui.theme.HiDims.CardInner),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -279,7 +356,7 @@ fun HomeScreen(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.padding(com.wallpaperswitcher.ui.theme.HiDims.CardInner),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -299,7 +376,8 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        // 这里不再额外加 16dp：LazyColumn 本身有 12dp 间隔，叠起来会显得空
+        Spacer(modifier = Modifier.height(4.dp))
 
         // 分组列表标题：HyperOS 风格的小号强调色标题 + 计数
         Row(
@@ -344,11 +422,12 @@ fun HomeScreen(
                     }
                     Spacer(modifier = Modifier.width(4.dp))
                 }
-                FilledTonalButton(onClick = { showCreateDialog = true }) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(stringResource(R.string.action_new_group))
-                }
+                HiButton(
+                    text = stringResource(R.string.action_new_group),
+                    onClick = { showCreateDialog = true },
+                    icon = Icons.Filled.Add,
+                    cornerRadius = 16.dp,
+                )
             }
         }
 
@@ -384,42 +463,28 @@ fun HomeScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
-
+        // 这里不再补 12dp：LazyColumn 自身已经有 12dp 间隔，标题下再多一段会让
+        // "标题→第一张卡"的空隙明显大于"卡→卡"（截图里一处 43dp、一处 14dp）。
             }
         }
         if (groups.isEmpty()) {
-            item { EmptyGroupsHint() }
+            item(key = "empty-groups", contentType = "empty") { EmptyGroupsHint(onNewGroup = { showCreateDialog = true }) }
         } else {
             items(groups, key = { it.id }, contentType = { "group" }) { group ->
                     GroupCard(
                         // 分组增删/重排时旧卡片平移让位（1.6 的 animateItemPlacement）。
-                        modifier = Modifier.animateItemPlacement(HiMotion.spatial()),
+                        // spec 用页面级 remember 的那一份：每条 item 各建一个 spring
+                        // 只是白白分配，动画参数又完全一样。
+                        modifier = Modifier.animateItemPlacement(placeSpec),
                         group = group,
                         mediaCount = mediaCounts[group.id] ?: 0,
                         selectionMode = groupSelectionMode,
                         isSelected = selectedGroupIds.containsKey(group.id),
-                        onClick = {
-                            if (groupSelectionMode) {
-                                if (selectedGroupIds.containsKey(group.id)) {
-                                    selectedGroupIds.remove(group.id)
-                                } else {
-                                    selectedGroupIds[group.id] = true
-                                }
-                            } else {
-                                onGroupClick(group.id)
-                            }
-                        },
-                        // Long-press enters multi-select with this group ticked -
-                        // the same gesture the media grid would use.
-                        onLongClick = {
-                            if (!groupSelectionMode) {
-                                selectedGroupIds.clear()
-                                selectedGroupIds[group.id] = true
-                                groupSelectionMode = true
-                            }
-                        },
-                        onToggle = { viewModel.toggleGroupEnabled(group.id, it) },
+                        // 三个回调都是**稳定**实例（见 onOpenGroup 等），所以滑动期间
+                        // 父级的重组不会让这张卡片跟着重跑一遍。
+                        onOpen = onOpenGroup,
+                        onLongPress = onLongPressGroup,
+                        onToggleEnabled = onToggleGroupEnabled,
                     )
             }
         }
@@ -441,7 +506,7 @@ fun HomeScreen(
 
     if (confirmDeleteGroups) {
         val count = selectedGroupIds.size
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { confirmDeleteGroups = false },
             title = { Text(stringResource(R.string.dialog_delete_groups_title)) },
             text = {
@@ -478,12 +543,15 @@ fun HomeScreen(
 
     // 下一张预览: shows the media the next automatic switch would display and
     // offers to apply it right away. Read-only until "设为壁纸" is tapped.
+    // 这里不再单独 collect previewImage：它和页头卡片读的是同一条 StateFlow
+    // （见上面的 nextPreview），重复订阅只会在切换时多重组一次。
     val previewVisible by viewModel.previewVisible.collectAsStateWithLifecycle()
-    val previewImage by viewModel.previewImage.collectAsStateWithLifecycle()
     val previewLoading by viewModel.previewLoading.collectAsStateWithLifecycle()
     if (previewVisible) {
-        val image = previewImage
-        AlertDialog(
+        // 只在对话框打开时订阅：关着的时候 5 秒一次的刷新跟这里无关。
+        // 用 .value 取成普通 val：后面有 image.uri 这类智能转换，delegated property 转不了。
+        val image = viewModel.previewImage.collectAsStateWithLifecycle().value
+        HiAlertDialog(
             onDismissRequest = { viewModel.dismissPreview() },
             title = { Text(stringResource(R.string.preview_title)) },
             text = {
@@ -525,7 +593,9 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                image.displayName,
+                                com.wallpaperswitcher.ui.theme.decodeNameForDisplay(
+                                    image.displayName
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 maxLines = 2,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -558,8 +628,10 @@ private fun ServiceControlCard(
     onSnooze: (Long) -> Unit,
     onSnoozeUntilMorning: () -> Unit,
     onResumeNow: () -> Unit,
-    /** 首页内嵌的「下一张」预览（不再有「预览下一张」按钮）。 */
-    nextPreview: com.wallpaperswitcher.data.WallpaperImage?,
+    /** 首页内嵌的「下一张」预览（StateFlow 形式：只在真正用它的地方 collect）。 */
+    previewFlow: kotlinx.coroutines.flow.StateFlow<com.wallpaperswitcher.data.WallpaperImage?>,
+    /** 素材 uri -> 缩略图宽高比（跨页头反复进出组合保留，见 HomeScreen）。 */
+    previewAspectCache: MutableMap<String, Float>,
     /** 壁纸引擎是否在跑（运行信息里显示）。 */
     engineRunning: Boolean,
 ) {
@@ -614,18 +686,17 @@ private fun ServiceControlCard(
             ),
         )
     )
-    Card(
+    // 这一层的底色由里面的 Box 画（渐变状态色），卡片本身透明。
+    top.yukonga.miuix.kmp.basic.Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner),
-        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = null
+        cornerRadius = com.wallpaperswitcher.ui.theme.HiDims.CardCorner,
+        color = Color.Transparent,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(background)
-                .padding(20.dp)
+                .padding(com.wallpaperswitcher.ui.theme.HiDims.CardInner)
         ) {
             Column {
                 Row(
@@ -699,7 +770,10 @@ private fun ServiceControlCard(
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "$stateText · $engineText",
+                        // 引擎正常运行时不再重复播报（原来会出现
+                        // "已停止 · 引擎运行中"这种自相矛盾的一行）；
+                        // 只有引擎没跑时才补一句，让"为什么没切"一眼可见。
+                        text = if (engineRunning) stateText else "$stateText · $engineText",
                         style = MaterialTheme.typography.bodySmall,
                         color = if (serviceEnabled || lockTimerEnabled)
                             MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
@@ -716,47 +790,41 @@ private fun ServiceControlCard(
                 //   名称 + 「视频」标记：缩略图下面
                 //   立即切换壁纸 / 暂停：缩略图下面
                 Spacer(modifier = Modifier.height(12.dp))
-                NextPreviewCard(nextPreview)
+                NextPreviewCard(previewFlow, previewAspectCache)
 
                 Spacer(modifier = Modifier.height(12.dp))
-                FilledTonalButton(
-                    onClick = onSwitchNow,
+                // Miuix 按钮：MIUI/HyperOS 那种圆角实心按钮，和上面的卡片同一套配色。
+                // 用 HiButton 而不是 Miuix Button：主操作的实心底色会做柔化
+                //（大面积色块和开关那种小控件用不同浓度的主题色）。
+                HiButton(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Icon(
-                        Icons.Filled.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.action_switch_now))
-                }
+                    text = stringResource(R.string.action_switch_now),
+                    onClick = onSwitchNow,
+                    submit = true,
+                    cornerRadius = 16.dp,
+                    verticalPadding = 11.dp,
+                )
                 Spacer(modifier = Modifier.height(8.dp))
-                FilledTonalButton(
+                HiButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    text = if (paused) {
+                        stringResource(R.string.pause_resume_now)
+                    } else {
+                        stringResource(R.string.home_pause_button)
+                    },
                     onClick = {
                         if (paused) onResumeNow() else showSnoozeDialog = true
                     },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        if (paused) stringResource(R.string.pause_resume_now)
-                        else stringResource(R.string.home_pause_button)
-                    )
-                }
+                    submit = false, // 次要操作：浅底，避免两个按钮都抢眼
+                    cornerRadius = 16.dp,
+                    verticalPadding = 11.dp,
+                )
             }
         }
     }
 
     if (showSnoozeDialog) {
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { showSnoozeDialog = false },
             title = { Text(stringResource(R.string.pause_dialog_title)) },
             text = {
@@ -815,15 +883,18 @@ private fun ServiceControlCard(
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        FilledTonalButton(
+                        HiButton(
+                            text = stringResource(R.string.action_ok),
+                            submit = true,
+                            cornerRadius = 14.dp,
                             enabled = (customMinutes.toLongOrNull() ?: 0L) in 1..MAX_SNOOZE_MINUTES,
                             onClick = {
-                                val minutes = customMinutes.toLongOrNull() ?: return@FilledTonalButton
+                                val minutes = customMinutes.toLongOrNull() ?: return@HiButton
                                 showSnoozeDialog = false
                                 customMinutes = ""
                                 onSnooze(minutes * 60_000L)
-                            }
-                        ) { Text(stringResource(R.string.action_ok)) }
+                            },
+                        )
                     }
                     Text(
                         stringResource(R.string.pause_custom_hint, MAX_SNOOZE_MINUTES),
@@ -847,20 +918,28 @@ private fun ServiceControlCard(
 @Composable
 private fun GroupCard(
     group: WallpaperGroup,
-    modifier: Modifier = Modifier,
     mediaCount: Int,
+    onOpen: (Long) -> Unit,
+    onLongPress: (Long) -> Unit,
+    onToggleEnabled: (Long, Boolean) -> Unit,
+    modifier: Modifier = Modifier,
     selectionMode: Boolean = false,
     isSelected: Boolean = false,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit = {},
-    onToggle: (Boolean) -> Unit,
 ) {
     // 按压反馈用的 interactionSource（与下面 combinedClickable 共用）。
-    // 进场淡入（新插入的分组/滚进视野的卡片）。
-    val enterAlpha = com.wallpaperswitcher.ui.theme.rememberEnterAlpha()
+    // 进场淡入**已移除**：`rememberEnterAlpha` 用的是 `remember`，而 LazyColumn
+    // 会把滑出视野的 item 整个丢弃，所以每次滑回来 alpha 都从 0 重新动画到 1 ——
+    // 快速滑动时新进视野的卡片先透明一帧再淡入（alpha<1 还会额外强制一层离屏
+    // 图层），肉眼看到的就是"一闪一闪、跟不上手指"。列表的进场感改由
+    // `Modifier.animateItemPlacement` 负责：只在真正插入/让位时位移，滚动不参与。
     val cardInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-    Card(
-        modifier = modifier.graphicsLayer { alpha = enterAlpha }
+    // 点击/长按的 lambda 按 (group.id, 回调) remember：不 remember 的话每次重组都会
+    // 生成新实例，combinedClickable 的节点参数被判"变了"而重建（按压反馈会断一下）。
+    val onClick = remember(group.id, onOpen) { { onOpen(group.id) } }
+    val onLongClick = remember(group.id, onLongPress) { { onLongPress(group.id) } }
+    // Miuix Card：MIUI 那种圆角纯色卡片（无阴影、无描边），状态靠底色区分。
+    top.yukonga.miuix.kmp.basic.Card(
+        modifier = modifier
             .fillMaxWidth()
             // Long-press is the usual way into a multi-select list; a plain tap
             // still opens the group (or ticks it while selecting).
@@ -872,17 +951,15 @@ private fun GroupCard(
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
-        // HyperOS/Miuix：16dp 圆角、纯色卡片、无描边无阴影，状态靠底色区分。
-        shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner),
-        colors = CardDefaults.cardColors(
-            containerColor = when {
-                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                group.isEnabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
-            }
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-        border = null
+        cornerRadius = com.wallpaperswitcher.ui.theme.HiDims.CardCorner,
+        color = when {
+            isSelected -> top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primaryContainer
+                .copy(alpha = 0.45f)
+            group.isEnabled -> top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surface
+            else -> top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surfaceVariant.copy(
+                alpha = 0.55f
+            )
+        },
     ) {
         Row(
             modifier = Modifier
@@ -953,22 +1030,20 @@ private fun GroupCard(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
+                    // 媒体数量已经在标题右边的徽章里，这里只说「应用到哪」（桌面 / 锁屏 /
+                    // 桌面 + 锁屏）；否则一行里出现两次同一个数字（"3120 … 共 3120 个媒体"）。
                     if (mediaCount > 0) {
-                        stringResource(
-                            WallpaperTarget.fromName(group.target).shortLabelRes
-                        ).let { targetLabel ->
-                            pluralStringResource(
-                                R.plurals.group_media_count,
-                                mediaCount,
-                                mediaCount,
-                                targetLabel
-                            )
-                        }
+                        // 用完整标签（桌面 / 锁屏 / 桌面和锁屏）：这里一行放得下，
+                        // 也不像"两者"那样要靠猜。短标签（两者）留给分组页那排等宽 Chip。
+                        stringResource(WallpaperTarget.fromName(group.target).labelRes)
                     } else {
                         stringResource(R.string.group_no_media)
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    // 名称很长时也只占一行，别把卡片撑成两行（用户报的排版问题）。
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -980,7 +1055,7 @@ private fun GroupCard(
             } else {
                 Switch(
                     checked = group.isEnabled,
-                    onCheckedChange = onToggle
+                    onCheckedChange = { onToggleEnabled(group.id, it) }
                 )
             }
         }
@@ -989,13 +1064,16 @@ private fun GroupCard(
 
 
 @Composable
-private fun EmptyGroupsHint() {
+private fun EmptyGroupsHint(onNewGroup: () -> Unit) {
     // HyperOS/Miuix 容器式空态，与订阅、分组详情共用（见 HiUi.HiEmptyState）。
+    // 空状态一定给一个"下一步"的按钮：只说"还没有分组"用户还得自己找入口。
     HiEmptyState(
         title = stringResource(R.string.empty_groups_title),
         hint = stringResource(R.string.empty_groups_hint),
         icon = Icons.Outlined.Image,
-        modifier = Modifier.padding(vertical = 60.dp),
+        actionLabel = stringResource(R.string.action_new_group),
+        onAction = onNewGroup,
+        modifier = Modifier.padding(vertical = 48.dp),
     )
 }
 
@@ -1007,7 +1085,7 @@ fun CreateGroupDialog(
 ) {
     var name by remember { mutableStateOf("") }
 
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.dialog_new_group_title)) },
         text = {
@@ -1045,7 +1123,14 @@ fun CreateGroupDialog(
  * 按钮（用户要求）。视频取第 10% 的一帧做封面，避免黑帧。
  */
 @Composable
-private fun NextPreviewCard(image: com.wallpaperswitcher.data.WallpaperImage?) {
+private fun NextPreviewCard(
+    previewFlow: kotlinx.coroutines.flow.StateFlow<com.wallpaperswitcher.data.WallpaperImage?>,
+    /** 素材 uri -> 缩略图宽高比（见 HomeScreen；页头滚出视野后卡片会被销毁重建）。 */
+    aspectCache: MutableMap<String, Float>,
+) {
+    // 在这里 collect：每 5 秒的预览刷新只让这张卡片重组，不再带动整个首页。
+    // 用 .value 取成普通 val（后面有智能转换，delegated property 转不了）。
+    val image = previewFlow.collectAsStateWithLifecycle().value
     val context = androidx.compose.ui.platform.LocalContext.current
     val isVideo = image != null && image.mediaType.equals("VIDEO", ignoreCase = true)
     // 缩略图尺寸跟素材走，而不是写死一个 200dp 的框：
@@ -1053,7 +1138,15 @@ private fun NextPreviewCard(image: com.wallpaperswitcher.data.WallpaperImage?) {
     //  2) 库里没有（视频/老旧行）时，用 Coil 真正解码出来的那张缩略图尺寸，
     //     拿到后立刻改成对应的宽高比 —— 竖视频就是竖框，横视频就是横框；
     //  3) 高度再夹到 [PREVIEW_MIN_H, PREVIEW_MAX_H]，竖图不会把整张卡片撑爆。
-    var loadedAspect by remember(image?.uri) { mutableStateOf<Float?>(null) }
+    // 解码出的比例存进 aspectCache：卡片重建时第一帧就是正确比例，不再"先 16:9
+    // 再跳一下"（跳的那一下会带着整页内容一起位移）。
+    val cacheKey = image?.uri
+    // 注意：**不按 cacheKey 重置**。以前换了图片会先回到 null → 用 16:9 兜底 →
+    // 解码完再变成本身比例，高度连跳两次（点"立即切换壁纸"时的抖动）。
+    // 现在保留上一张的比例，直到新图解码出真实比例再一次性更新。
+    var loadedAspect by remember {
+        mutableStateOf(cacheKey?.let { aspectCache[it] })
+    }
     val aspect = (
         loadedAspect
             ?: if (image != null && image.width > 0 && image.height > 0) {
@@ -1067,14 +1160,26 @@ private fun NextPreviewCard(image: com.wallpaperswitcher.data.WallpaperImage?) {
             // 先按"铺满宽度"算理想高度；超过上限就高度封顶、宽度一起收窄，
             // 这样缩略图的框始终等于素材宽高比，不会出现左右/上下大片空白。
             val idealH = maxWidth / aspect
-            val boxH = idealH.coerceAtMost(PREVIEW_MAX_H).coerceAtLeast(PREVIEW_MIN_H)
+            val targetH = idealH.coerceAtMost(PREVIEW_MAX_H).coerceAtLeast(PREVIEW_MIN_H)
+            // 高度用动画过渡：换图（比例不同）时框平滑伸缩，而不是瞬间跳一截、
+            // 把下面的标题和按钮一起顶一下。
+            val boxH by androidx.compose.animation.core.animateDpAsState(
+                targetValue = targetH,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = HiMotion.MediumMs,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing,
+                ),
+                label = "previewBoxHeight",
+            )
             val boxW = (boxH * aspect).coerceAtMost(maxWidth)
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
-                    // 缩略图独占一行：框=素材比例，居中显示。
+                    // 预览图**按素材宽高比**定框、居中显示，并用 ContentScale.Fit：
+                    // 之前为了和图下文字左对齐改成"铺满宽度 + Crop"，竖图会被上下裁掉
+                    // （用户报告"竖屏图显示不全"）。宁可两侧留一点空白，也不能裁图。
                     modifier = Modifier
                         .width(boxW)
                         .height(boxH)
@@ -1083,27 +1188,43 @@ private fun NextPreviewCard(image: com.wallpaperswitcher.data.WallpaperImage?) {
                     contentAlignment = Alignment.Center,
                 ) {
                     if (image != null) {
-                        AsyncImage(
-                            model = coil.request.ImageRequest.Builder(context)
-                        // 远程图片（订阅/WebDAV）：预览卡读本地 480px 缩略图 ——
-                        // 直接给 http 地址会 401（WebDAV 需要 Basic 认证）导致白屏。
-                        .data(
-                            image.thumbPath.takeIf { it.isNotBlank() }
-                                ?.let { java.io.File(it) }
-                                ?: image.uri
-                        )
+                        // 请求对象按素材 remember（和上面 loadedAspect 同一把 key）：
+                        // 以前每次重组都新建一个 ImageRequest，滚动进出页头、每 5 秒
+                        // 的预览刷新都会把它重发一遍。
+                        val request = remember(image.uri, image.thumbPath, isVideo) {
+                            coil.request.ImageRequest.Builder(context)
+                                // 远程图片（订阅/WebDAV）：预览卡读本地 480px 缩略图 ——
+                                // 直接给 http 地址会 401（WebDAV 需要 Basic 认证）导致白屏。
+                                .data(
+                                    image.thumbPath.takeIf { it.isNotBlank() }
+                                        ?.let { java.io.File(it) }
+                                        ?: image.uri
+                                )
                                 .apply { if (isVideo) videoFramePercent(0.1) }
-                                .crossfade(true)
-                                .build(),
+                                // 不用 crossfade：这张卡会随滚动反复进出组合，
+                                // 每进一次都重放一次淡入，滑起来就是一闪一闪的。
+                                .build()
+                        }
+                        AsyncImage(
+                            model = request,
                             contentDescription = null,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            // Fit：框的宽高比是"入库时记的比例/解码出的比例"，对极端长图
+                            // 可能被 clamp 过；Fit 保证任何情况下都是完整图片。
+                            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                             // 拿到真实缩略图后按它的宽高比调整框：视频原件常常没有
                             // 宽高元数据，只有解码出来才知道是竖屏还是横屏。
                             onSuccess = { success ->
                                 val d = success.result.drawable
                                 if (d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
-                                    loadedAspect =
+                                    val decoded =
                                         d.intrinsicWidth.toFloat() / d.intrinsicHeight.toFloat()
+                                    loadedAspect = decoded
+                                    // 记进页面级缓存：这张卡片滚出视野后会被销毁，
+                                    // 下次重建直接从缓存拿到比例，不用再等一次解码。
+                                    cacheKey?.let { key ->
+                                        if (aspectCache.size > 64) aspectCache.clear()
+                                        aspectCache[key] = decoded
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxSize(),
@@ -1123,6 +1244,7 @@ private fun NextPreviewCard(image: com.wallpaperswitcher.data.WallpaperImage?) {
             Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = image?.displayName?.takeIf { it.isNotBlank() }
+                    ?.let { com.wallpaperswitcher.ui.theme.decodeNameForDisplay(it) }
                     ?: stringResource(R.string.home_next_preview_unknown),
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,

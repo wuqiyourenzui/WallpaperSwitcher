@@ -46,6 +46,22 @@ internal object VideoColor {
             transfer == MediaFormat.COLOR_TRANSFER_HLG ||
             standard == MediaFormat.COLOR_STANDARD_BT2020
 
+    /**
+     * 该不该在 GL 里做 HDR→SDR tonemap，返回值就是 shader 的 `uTonemapMode`：
+     * 0 = 不做，1 = PQ(ST2084)，2 = HLG。
+     *
+     * **必须用解码器输出格式判断**，不能看片源格式：很多硬件解码器自己就把 HDR
+     * 转成了 SDR 输出（此时再做一次 tonemap 会把画面压暗）。只有当解码器仍然输出
+     * PQ/HLG 时，说明它是把原始 HDR 值直接给了我们，这时才需要自己 tonemap。
+     *
+     * @param outputTransfer 解码器输出格式的 KEY_COLOR_TRANSFER
+     */
+    fun tonemapModeForOutput(outputTransfer: Int): Int = when (outputTransfer) {
+        MediaFormat.COLOR_TRANSFER_ST2084 -> 1
+        MediaFormat.COLOR_TRANSFER_HLG -> 2
+        else -> 0
+    }
+
     /** 一行可读描述，直接进日志：`BT709/SDR/LIMITED hdr=false`。 */
     fun describe(standard: Int, transfer: Int, range: Int): String =
         "${standardName(standard)}/${transferName(transfer)}/${rangeName(range)} " +

@@ -231,6 +231,11 @@ object MediaScanner {
                     val files = try { dir.listFiles() } catch (_: Exception) { emptyArray() }
                     for (f in files) {
                         try {
+                            // 隐藏条目整支跳过（文件与目录都算）：`.thumbnails/`、
+                            // `.nomedia`、回收站的 `.trashed-…`、macOS 的 `._x.jpg`
+                            // 都带正常后缀，只按扩展名判会把它们当素材。
+                            val entryName = f.name
+                            if (MediaTypes.isHiddenName(entryName)) continue
                             if (f.isDirectory) {
                                 scanDir(f, depth + 1)
                             } else if (f.isFile) {
@@ -241,7 +246,7 @@ object MediaScanner {
                                 // such video/image (and typed a GIF-less name as
                                 // IMAGE), so "从文件夹添加" imported a subset of the
                                 // folder on those phones.
-                                val name = f.name ?: ""
+                                val name = entryName ?: ""
                                 val mime = try {
                                     context.contentResolver.getType(f.uri)
                                 } catch (_: Exception) {

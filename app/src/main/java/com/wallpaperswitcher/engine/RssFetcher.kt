@@ -40,6 +40,13 @@ internal object RssFetcher {
         maxPages: Int = 3,
     ): com.wallpaperswitcher.engine.legado.LegadoRss.PageResult =
         withContext(Dispatchers.IO) {
+            // 图片 API 源：url 里每行一个端点，逐个抓 JSON 再合并。
+            // 必须在 Legado 规则之前判断 —— 这类源的 url 不是一条 feed。
+            if (source.type == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API) {
+                return@withContext com.wallpaperswitcher.engine.legado.LegadoRss.PageResult(
+                    fetchImageApi(source), null,
+                )
+            }
             // 阅读 (Legado) rule-based source: parse the imported rules first.
             // JS 源（jsLib + getJs()）在这里把规则跑出来，拿不到才算不支持。
             com.wallpaperswitcher.engine.legado.LegadoRss.rulesFor(source)?.let { rules ->
@@ -87,6 +94,74 @@ internal object RssFetcher {
                 com.wallpaperswitcher.engine.legado.LegadoRss.PageResult(articles, null)
             }
         }
+
+    /**
+     * 图片 API 源：`url` 里每行一个端点（例如 `https://t.alcy.cc/json?mp=4`）。
+     *
+     * 逐个端点抓取并合并：单个端点失败不中断整轮（第三方 API 偶尔 5xx / 限流），
+     * 只要有一行成功就返回；全部失败才抛最后一个错误。
+     */
+    private fun fetchImageApi(source: com.wallpaperswitcher.data.RssSource): List<FeedParser.ParsedArticle> {
+        val endpoints = imageApiEndpoints(source.url)
+        if (endpoints.isEmpty()) throw FetchException("bad_url")
+        val merged = LinkedHashMap<String, FeedParser.ParsedArticle>()
+        var lastError: Throwable? = null
+        for (endpoint in endpoints) {
+            try {
+                for (article in fetchImageApiEndpoint(endpoint)) {
+                    merged.putIfAbsent(article.guid, article)
+                }
+            } catch (t: Throwable) {
+                lastError = t
+                AppLog.w(
+                    TAG,
+                    "image api endpoint failed: " +
+                        (t as? FetchException)?.reason.orEmpty().ifBlank { t.javaClass.simpleName },
+                )
+            }
+        }
+        if (merged.isEmpty()) {
+            throw (lastError as? FetchException ?: FetchException("parse", cause = lastError))
+        }
+        return merged.values.toList()
+    }
+
+    /**
+     * 端点列表解析：空行与 `#` 开头的行忽略（用户可以在配置里注释掉一行）。
+     * 纯字符串函数，单测覆盖。
+     */
+    internal fun imageApiEndpoints(raw: String): List<String> =
+        raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }
+
+    private fun fetchImageApiEndpoint(url: String): List<FeedParser.ParsedArticle> {
+        when (OnlineSourceRules.endpointPolicy(url, allowCleartext = true)) {
+            OnlineSourceRules.EndpointPolicy.NEEDS_HTTPS -> throw FetchException("https_required")
+            OnlineSourceRules.EndpointPolicy.INVALID -> throw FetchException("bad_url")
+            OnlineSourceRules.EndpointPolicy.OK -> Unit
+        }
+        val request = try {
+            Request.Builder()
+                .url(url)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", "application/json, */*")
+                .get()
+                .build()
+        } catch (t: Throwable) {
+            throw FetchException("bad_url", cause = t)
+        }
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw FetchException(HttpFailureReason.of(response.code), response.code)
+            }
+            val body = response.peekBody(MAX_BODY_BYTES).string()
+            if (body.isBlank()) throw FetchException("empty", response.code)
+            val articles = FeedParser.parseImageApi(body)
+            if (articles.isEmpty()) throw FetchException("parse", response.code)
+            return articles
+        }
+    }
 
     /**
      * Plain text download, used to resolve a `legado://…?src=<http url>` share

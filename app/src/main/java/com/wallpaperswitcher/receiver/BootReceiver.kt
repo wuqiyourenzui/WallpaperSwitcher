@@ -91,7 +91,7 @@ class BootReceiver : BroadcastReceiver() {
         // The lock timer is independent: the service must also come back when
         // only the lock timer is enabled.
         val needed = settings.getBool(SettingsKeys.SERVICE_ENABLED, false) ||
-            settings.getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)
+            settings.getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)
         if (!needed) return false
         // A fresh boot starts a fresh interval: a persisted anchor from before
         // the reboot would otherwise fire an immediate catch-up switch right

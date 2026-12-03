@@ -2,6 +2,8 @@ package com.wallpaperswitcher
 
 import com.wallpaperswitcher.util.AppLog
 
+import android.app.Activity
+import android.app.Application.ActivityLifecycleCallbacks
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.app.NotificationChannel
@@ -16,6 +18,8 @@ import coil.request.CachePolicy
 import com.wallpaperswitcher.data.AppDatabase
 import com.wallpaperswitcher.data.SettingsKeys
 import com.wallpaperswitcher.data.setBool
+import com.wallpaperswitcher.data.setString
+import com.wallpaperswitcher.engine.ClarityMode
 import com.wallpaperswitcher.receiver.ScreenUnlockReceiver
 import com.wallpaperswitcher.util.logCoroutineFailures
 import com.wallpaperswitcher.wallpaper.LiveWallpaperService
@@ -49,6 +53,23 @@ class WallpaperSwitcherApp : Application() {
         super.onCreate()
         // Start capturing runtime logs first so startup/engine logs are kept.
         AppLog.init(this)
+        // 进程级"自己的界面是否可见"：悬钮靠它判断"在不在应用里"。
+        // onStart/onStop 成对，转屏/多窗口都正确（manifest 已声明 configChanges）。
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: Activity) {
+                com.wallpaperswitcher.wallpaper.LiveWallpaperService.noteOwnUiVisible(true)
+            }
+
+            override fun onActivityStopped(activity: Activity) {
+                com.wallpaperswitcher.wallpaper.LiveWallpaperService.noteOwnUiVisible(false)
+            }
+
+            override fun onActivityCreated(activity: Activity, bundle: android.os.Bundle?) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, bundle: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        })
         // 订阅源 HTTP 磁盘缓存（离线/网络失败时的兜底）。Must be set before the
         // HTTP client is built, so it runs first.
         runCatching { com.wallpaperswitcher.engine.RssHttp.init(this) }
@@ -87,20 +108,32 @@ class WallpaperSwitcherApp : Application() {
                 AppLog.e(TAG, "ensureScheduled (online sources) failed", t)
             }
         }
-        // 订阅源不再做本地缓存（进源实时加载、退出即清空），所以那个 6 小时的
-        // 后台刷新没有意义了：只做收尾，把老版本排队的任务取消掉。
+        // 订阅源的后台刷新任务继续保留：文章缓存现在会留在本地（见下面的启动维护），
+        // 后台刷新让用户点进去时直接看到更新后的列表。
         CoroutineScope(Dispatchers.IO + logCoroutineFailures(TAG)).launch {
             try {
                 com.wallpaperswitcher.engine.RssScheduler.ensureScheduled(this@WallpaperSwitcherApp)
             } catch (t: Throwable) {
                 AppLog.e(TAG, "ensureScheduled (subscriptions) failed", t)
             }
-            // 上一次运行可能残留的订阅缓存行（旧版本写入的）也一并清掉。
+            // 订阅文章缓存**保留**：以前这里是无条件 deleteAll()，于是每次冷启动后
+            // 第一次点进任何源都没有缓存，只能干等一次网络抓取（实测 4–6 秒，源站
+            // 慢时更久）——「订阅源内容加载慢」的直接原因就在这里。现在只清很旧的
+            // （7 天前更新过的），近期缓存留着：进源即显示旧列表，刷新在后台跑。
             try {
-                com.wallpaperswitcher.data.AppDatabase.getInstance(this@WallpaperSwitcherApp)
-                    .rssArticleDao().deleteAll()
+                val dao = com.wallpaperswitcher.data.AppDatabase
+                    .getInstance(this@WallpaperSwitcherApp).rssArticleDao()
+                val kept = dao.countAll()
+                val removed = dao.deleteFetchedBefore(
+                    System.currentTimeMillis() - RSS_CACHE_KEEP_MS
+                )
+                AppLog.d(
+                    TAG,
+                    "rss cache: kept=$kept pruned=$removed " +
+                        "(older than ${RSS_CACHE_KEEP_MS / DAY_MS}d)",
+                )
             } catch (t: Throwable) {
-                AppLog.w(TAG, "rss cache cleanup failed: ${t.javaClass.simpleName}")
+                AppLog.w(TAG, "rss cache housekeeping failed: ${t.javaClass.simpleName}")
             }
             // 顺手清掉"行已删、文件还在"的导入媒体（历史遗留会占几百 MB）。
             try {
@@ -190,7 +223,10 @@ class WallpaperSwitcherApp : Application() {
                     // engine's video decode buffers + GL textures. The disk cache
                     // still makes a re-decode cheap, so the smaller cap only costs
                     // a few decodes while scrolling.
-                    .maxSizePercent(0.10)
+                    // 10% → 14%：解码边长从 208 提到按格子算（本机 504），单张
+                    // 缩略图从 ~173KB 涨到 ~1MB；比例不跟着提，滚一屏就把缓存挤空，
+                    // 回滚时要重新解码 → 反而更卡。上屏隐藏时仍会 trim，峰值有界。
+                    .maxSizePercent(0.14)
                     .build()
             }
             .diskCachePolicy(CachePolicy.ENABLED)
@@ -201,6 +237,14 @@ class WallpaperSwitcherApp : Application() {
             }
             .allowHardware(false) // Software bitmaps for compatibility
             .bitmapConfig(android.graphics.Bitmap.Config.RGB_565) // 16-bit for thumbnails (less memory)
+            // 缩略图走专用客户端：复用连接（PikPak 这类网盘一次翻屏几十张图，每次重新
+            // TLS 握手就是"内容一直转圈"的主因）、同 host 并发限 3（不会把网盘网关
+            // 惹成限流），见 [com.wallpaperswitcher.engine.OnlineImageHttp]。
+            .okHttpClient(com.wallpaperswitcher.engine.OnlineImageHttp.client)
+            // 忽略服务端的 Cache-Control / no-store：网盘直链常带 `no-store`，Coil 尊重
+            // 它的话磁盘缓存永远不命中，退出再进同一个目录又要全部重下。壁纸是静态
+            // 资源，本地缓存安全。
+            .respectCacheHeaders(false)
             .build()
         Coil.setImageLoader(imageLoader)
     }
@@ -225,17 +269,18 @@ class WallpaperSwitcherApp : Application() {
                 if (dao.getValue(SettingsKeys.SERVICE_ENABLED) == null) {
                     dao.setBool(SettingsKeys.SERVICE_ENABLED, false)
                 }
+                // 双击切换默认关闭（"除视频循环播放外全部默认关闭"）：
+                // 显式写 false，和 UiStates / 引擎读取处的默认值保持一致。
                 if (dao.getValue(SettingsKeys.DOUBLE_TAP_ENABLED) == null) {
-                    dao.setBool(SettingsKeys.DOUBLE_TAP_ENABLED, true)
+                    dao.setBool(SettingsKeys.DOUBLE_TAP_ENABLED, false)
                 }
                 if (dao.getValue(SettingsKeys.UNLOCK_SWITCH_ENABLED) == null) {
                     dao.setBool(SettingsKeys.UNLOCK_SWITCH_ENABLED, false)
                 }
-                // The lock timer is ON by default (product decision): write it
-                // explicitly so the stored state matches what every reader's
-                // getBool(..., true) fallback already assumes.
+                // 锁屏定时默认关闭（用户要求"除视频循环播放外全部默认关闭"）：
+                // 显式写入 false，和所有读取处的 getBool(..., false) 保持一致。
                 if (dao.getValue(SettingsKeys.LOCK_TIMER_ENABLED) == null) {
-                    dao.setBool(SettingsKeys.LOCK_TIMER_ENABLED, true)
+                    dao.setBool(SettingsKeys.LOCK_TIMER_ENABLED, false)
                 }
                 // 默认订阅源（好壁纸）已取消：订阅是用户自己导入的东西，不该预置。
                 // 这里只把「已播种」标记补上，避免更早的版本再次走一遍播种逻辑；
@@ -243,6 +288,36 @@ class WallpaperSwitcherApp : Application() {
                 // 在订阅页删除。
                 if (dao.getValue(SettingsKeys.RSS_DEFAULT_SEEDED) == null) {
                     dao.setBool(SettingsKeys.RSS_DEFAULT_SEEDED, true)
+                }
+                // 一次性迁移：旧版「网盘下载位置」并进统一的「下载目录」。
+                // 统一后的键是 RssDownloadDir.KEY（订阅 + 网盘共用）；旧键只在
+                // 这里读一次，读到的值写进新键后旧键删掉，之后代码里不再有第二处。
+                if (dao.getValue(SettingsKeys.DOWNLOAD_DIR_MERGED_V1) == null) {
+                    val shared = dao.getValue(com.wallpaperswitcher.engine.RssDownloadDir.KEY)
+                    val legacy = dao.getValue("webdav_download_dir")
+                    val merged = com.wallpaperswitcher.engine.RssDownloadDir
+                        .mergeLegacyValue(shared, legacy)
+                    if (merged != null) {
+                        dao.setString(com.wallpaperswitcher.engine.RssDownloadDir.KEY, merged)
+                        AppLog.d(TAG, "merged legacy webdav download dir into the shared one")
+                    }
+                    if (!legacy.isNullOrBlank()) dao.deleteKey("webdav_download_dir")
+                    dao.setBool(SettingsKeys.DOWNLOAD_DIR_MERGED_V1, true)
+                }
+                // 一次性迁移：把"还停在旧默认值（开）"的开关改成新的默认值（关）。
+                // 用户显式关过的键已经是 false，不会被改回去。
+                if (dao.getValue(SettingsKeys.DEFAULTS_OFF_V1) == null) {
+                    for (key in OLD_DEFAULT_ON_KEYS) {
+                        if (dao.getValue(key)?.toBooleanStrictOrNull() == true) {
+                            dao.setBool(key, false)
+                        }
+                    }
+                    // 清晰度增强：旧默认（含键缺失）算开，这里统一落到 off。
+                    val clarity = dao.getValue(SettingsKeys.CLARITY_MODE)
+                    if (clarity == null || clarity in OLD_CLARITY_ON_VALUES) {
+                        dao.setString(SettingsKeys.CLARITY_MODE, ClarityMode.OFF)
+                    }
+                    dao.setBool(SettingsKeys.DEFAULTS_OFF_V1, true)
                 }
                 // Housekeeping: the "swipe / page-flip switch" feature was
                 // removed, and its toggle row was left behind in existing
@@ -297,6 +372,13 @@ class WallpaperSwitcherApp : Application() {
 
     companion object {
         private const val TAG = "WallpaperSwitcherApp"
+        /**
+         * 订阅文章缓存保留时长：启动维护只清比这更旧的行。
+         *
+         * 以前是每次启动全清，代价是「重开 App 后进订阅必须重新抓一次」。
+         */
+        private const val RSS_CACHE_KEEP_MS = 7L * 24 * 60 * 60 * 1000
+        private const val DAY_MS = 24L * 60 * 60 * 1000
         const val CHANNEL_ID = "wallpaper_switch_service"
         /**
          * How long the UI has to stay hidden before its thumbnail cache is trimmed
@@ -315,6 +397,21 @@ class WallpaperSwitcherApp : Application() {
          * Setting keys whose feature no longer exists. Removed once on startup
          * so an upgraded install does not keep writing/reading dead state.
          */
+        /**
+         * 旧默认值是"开"的开关：迁移时只要它还停在 true 就改成 false
+         * （见 [SettingsKeys.DEFAULTS_OFF_V1]）。
+         */
+        private val OLD_DEFAULT_ON_KEYS = listOf(
+            SettingsKeys.DOUBLE_TAP_ENABLED,
+            SettingsKeys.LOCK_TIMER_ENABLED,
+            SettingsKeys.SWITCH_FADE_ENABLED,
+            SettingsKeys.ROTATE_MISMATCH_ENABLED,
+            SettingsKeys.REMOTE_ON_DEMAND,
+        )
+
+        /** 旧的清晰度值：都算"开"，迁移时统一落到 off。 */
+        private val OLD_CLARITY_ON_VALUES = setOf("on", "auto", "super", "strong")
+
         private val OBSOLETE_KEYS = listOf(
             "swipe_switch_enabled", // 滑动/翻页切换（已移除的功能）
             "shuffle_all_count_lock", // 锁屏洗牌计数（只写不读，已删除写入方）

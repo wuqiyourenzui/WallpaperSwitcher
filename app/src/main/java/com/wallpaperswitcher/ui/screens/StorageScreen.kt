@@ -1,5 +1,7 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiButton
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -588,19 +590,13 @@ private fun StorageCleanCard(
                 }
             }
             Spacer(modifier = Modifier.height(HiDims.CardSpacing))
-            FilledTonalButton(
+            HiButton(
+                text = stringResource(R.string.storage_clean),
                 onClick = onClean,
+                icon = Icons.Outlined.DeleteSweep,
                 enabled = hasOrphans && !busy,
                 modifier = Modifier.fillMaxWidth(),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.DeleteSweep,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(text = stringResource(R.string.storage_clean))
-            }
+            )
         }
     }
 }
@@ -721,19 +717,13 @@ private fun StorageDedupeCard(
                     iconSize = 14.dp,
                 )
             } else {
-                FilledTonalButton(
+                HiButton(
+                    text = stringResource(R.string.storage_dedupe_action),
                     onClick = onDedupe,
+                    icon = Icons.Outlined.ContentCopy,
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.ContentCopy,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(text = stringResource(R.string.storage_dedupe_action))
-                }
+                )
             }
         }
     }
@@ -748,7 +738,7 @@ private fun StorageChoiceDialog(
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {

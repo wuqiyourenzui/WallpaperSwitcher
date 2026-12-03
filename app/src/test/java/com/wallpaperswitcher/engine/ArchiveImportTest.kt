@@ -49,6 +49,10 @@ class ArchiveImportTest {
             "__MACOSX/set/._001.jpg" to bytes("mac resource fork"),
             "set/.DS_Store" to bytes("mac junk"),
             "set/Thumbs.db" to bytes("windows junk"),
+            // 隐藏条目：带正常后缀的回收站文件、以及隐藏目录里的图（
+            // 与「从文件夹添加」同一套规则，见 MediaTypes.isHiddenName）
+            "set/.trashed-1699999999.jpg" to bytes("android trash"),
+            "set/.thumbs/inside.jpg" to bytes("hidden dir"),
         )
 
         val result = ArchiveImport.extract({ data.inputStream() }, root)
@@ -56,8 +60,8 @@ class ArchiveImportTest {
         assertEquals(3, result.added)
         assertEquals(2, result.images)
         assertEquals(1, result.videos)
-        // 文本 / md / 资源分支 / DS_Store / Thumbs.db / 目录条目
-        assertEquals(5, result.skipped)
+        // 文本 / md / 资源分支 / DS_Store / Thumbs.db / 隐藏文件 / 隐藏目录里的图 / 目录条目
+        assertEquals(7, result.skipped)
         assertEquals(0, result.failed)
         assertEquals(null, result.openError)
         assertEquals(

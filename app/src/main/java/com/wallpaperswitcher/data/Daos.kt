@@ -1,6 +1,8 @@
 package com.wallpaperswitcher.data
 
 import androidx.room.*
+import androidx.sqlite.db.SimpleSQLiteQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
 
 /** A (groupId, folderPath) pair recorded by a folder import, for auto-scan. */
@@ -131,6 +133,16 @@ interface WallpaperImageDao {
         limit: Int,
         offset: Int,
     ): List<WallpaperImage>
+
+    /**
+     * 同上，但 ORDER BY 由调用方给（分组「排序」：时间正/倒序、视频/图片在前）。
+     *
+     * 片段只允许来自 [com.wallpaperswitcher.engine.GroupRules.groupImagesOrder]
+     * 的白名单，参数全部 bind。用 RawQuery 是因为 @Query 不能把 ORDER BY 参数化，
+     * 而 OFFSET 分页必须让 SQL 自己排序（不能取出后再排）。
+     */
+    @RawQuery
+    suspend fun getImagesByGroupPageOrdered(query: SupportSQLiteQuery): List<WallpaperImage>
 
     /** Every media row; the duplicate sweep filters it down itself. */
     @Query("SELECT * FROM wallpaper_images")
@@ -430,11 +442,9 @@ interface GroupScheduleDao {
     suspend fun updateLastMedia(groupId: Long, slot: String, mediaId: Long, at: Long)
 
     /**
-     * Screen-on re-anchor: the time the screen was off does not count towards
-     * any per-group interval (see the screen-state receiver), so every group
-     * that HAS a schedule restarts its interval from [at]. Rows that never
-     * switched (lastSwitchAt = 0) stay "due now" instead of being postponed a
-     * whole interval.
+     * Re-anchor every per-group interval to [at]. Rows that never switched
+     * (lastSwitchAt = 0) stay "due now" instead of being postponed a whole
+     * interval.
      */
     @Query("UPDATE group_schedule SET lastSwitchAt = :at WHERE lastSwitchAt > 0")
     suspend fun reanchorAll(at: Long)

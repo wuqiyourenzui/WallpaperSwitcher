@@ -24,6 +24,21 @@ class MediaTypesTest {
     }
 
     @Test
+    fun hiddenNamesAreDetectedByLeadingDot() {
+        // 相册目录里的"隐形"条目，有的带正常后缀，按扩展名判断会被当素材。
+        assertTrue(MediaTypes.isHiddenName(".nomedia"))
+        assertTrue(MediaTypes.isHiddenName(".thumbnails"))
+        assertTrue(MediaTypes.isHiddenName(".trashed-1699999999.jpg"))
+        assertTrue(MediaTypes.isHiddenName("._IMG_0001.jpg"))
+        assertTrue(MediaTypes.isHiddenName(".DS_Store"))
+        // 普通文件名、空名、null 都不算隐藏（provider 不给名字时宁可导入也别漏）。
+        assertFalse(MediaTypes.isHiddenName("IMG_0001.jpg"))
+        assertFalse(MediaTypes.isHiddenName("photo.png"))
+        assertFalse(MediaTypes.isHiddenName(""))
+        assertFalse(MediaTypes.isHiddenName(null))
+    }
+
+    @Test
     fun nameClassification() {
         assertEquals(MediaTypes.GIF, MediaTypes.fromName("anim.gif"))
         assertEquals(MediaTypes.GIF, MediaTypes.fromName("ANIM.GIF"))

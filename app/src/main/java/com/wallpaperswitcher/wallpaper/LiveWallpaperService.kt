@@ -21,6 +21,7 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import com.wallpaperswitcher.data.*
 import com.wallpaperswitcher.engine.BitmapUtils
+import com.wallpaperswitcher.engine.BlurTuning
 import com.wallpaperswitcher.engine.ClarityMode
 import com.wallpaperswitcher.engine.EnhanceMode
 import com.wallpaperswitcher.engine.GroupPick
@@ -76,12 +77,21 @@ class LiveWallpaperService : WallpaperService() {
         const val SOURCE_NOTIFICATION = "notification"
         /** User tapped the floating switch button (see FloatingSwitchButton). */
         const val SOURCE_FLOATING = "floating-tap"
+
+        /** 悬浮按钮「快速双击」= 回到上一张。 */
+        const val SOURCE_FLOATING_PREVIOUS = "floating-double-tap"
         /**
          * How long after the picker closes to wait for the REAL engine before
          * deciding the user cancelled (see onDestroy). The real engine is created
          * by the system as part of confirming, typically within a few hundred ms.
          */
         private const val PICK_CANCEL_GRACE_MS = 1_500L
+
+        /** 「上一张」最多能连退多少张（内存里保留，进程重启即清空）。 */
+        private const val BACK_STACK_KEEP = 20
+
+        /** 「上一张」在回退栈为空时，从 recent_shown 往回找几张。 */
+        private const val RECENT_FALLBACK_LIMIT = 20
         /**
          * How long a CONFIRMED pick waits before it applies the media.
          *
@@ -403,6 +413,35 @@ class LiveWallpaperService : WallpaperService() {
          */
         @Volatile private var appForeground = false
 
+        /**
+         * 我们自己的界面当前是否可见（有 Activity 处于 started 状态）。
+         *
+         * 与 [setAppForeground] 的区别：这是**由 Activity 生命周期直接驱动**的
+         * 计数式状态（[android.app.Application.ActivityLifecycleCallbacks] 的
+         * onActivityStarted/Stopped），不是"打开/退出时翻一次"的闩锁，也不会过期。
+         *
+         * 悬浮按钮用它判断"是不是在应用里"：以前用的是带 4 秒时限的闸门，
+         * 用户把应用放在前台超过 4 秒后闸门就过期了 —— 此时锁屏再解锁，
+         * 判定会认为"不在应用里"，悬钮直接盖在应用界面上（用户报告）。
+         */
+        @Volatile private var ownUiVisible = false
+
+        fun noteOwnUiVisible(visible: Boolean) {
+            ownUiVisible = visible
+            if (visible) {
+                // 自己的界面刚回到前台：**立刻**收起悬钮。
+                // 解锁时序里 ACTION_USER_PRESENT 常常比 onActivityStarted 早，
+                // 解锁逻辑可能先判"不在应用里"把按钮显示了出来 —— 这里在同一帧
+                // 把它收掉，用户看不到那 2~3 秒的闪现。
+                try {
+                    activeEngine?.hideFloatingButtonNow()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        fun ownUiVisible(): Boolean = ownUiVisible
+
         fun setAppForeground(foreground: Boolean) {
             appForeground = foreground
             activeEngine?.applyAppForeground(foreground)
@@ -427,6 +466,15 @@ class LiveWallpaperService : WallpaperService() {
          */
         fun requestSwitchFromOutside(source: String, groupId: Long = 0L): Boolean {
             return activeEngine?.requestSwitchFromOutside(source, groupId) ?: false
+        }
+
+        /**
+         * 「上一张」：回到最近显示过的上一张壁纸（悬浮按钮快速双击）。
+         *
+         * @return false 表示没有历史可退（或当前没有活着的引擎）。
+         */
+        fun requestPreviousFromOutside(source: String = SOURCE_FLOATING_PREVIOUS): Boolean {
+            return activeEngine?.requestPreviousFromOutside(source) ?: false
         }
         /**
          * Apply one specific media in the running engine.
@@ -500,6 +548,14 @@ class LiveWallpaperService : WallpaperService() {
         }
 
         /**
+         * 图片柔化（模糊 + 压暗）即时生效：设置页拖滑块时直接推给运行中的引擎，
+         * 由渲染器重绘当前静态图；视频在播时下一张图片生效。无引擎时是 no-op。
+         */
+        fun applyBlurFromSettings(context: Context, radiusPx: Float) {
+            activeEngine?.applyBlurNow(radiusPx)
+        }
+
+        /**
          * Low-memory callback forwarded from the Application: release optional
          * memory (the prefetched next image) while keeping the displayed media
          * intact. No-op when the engine is not alive.
@@ -517,6 +573,16 @@ class LiveWallpaperService : WallpaperService() {
          * leave the wallpaper black).
          */
         fun isRenderSurfaceReady(): Boolean = activeEngine?.isRenderSurfaceReadyNow() == true
+
+        /**
+         * 壁纸此刻对用户是否可见（引擎自己的判定，比 UsageStats 准得多）。
+         *
+         * `null` = 引擎没在跑（静态壁纸模式），调用方应退回别的判据。
+         * 判据来自 [WallpaperRenderer.powerSaveMode]：系统在壁纸被盖住/熄屏时
+         * 会把它置 true，桌面露出时置 false —— 桌面是 Flutter 重写的也不影响，
+         * 这是 surface 层面的可见性，不是"谁在前台"的猜测。
+         */
+        fun isWallpaperVisibleNow(): Boolean? = activeEngine?.wallpaperVisibleNow()
 
 
         /**
@@ -709,6 +775,8 @@ class LiveWallpaperService : WallpaperService() {
                 override fun wallpaperVisible(): Boolean = this@LiveWallpaperEngine.isVisible
                 override fun appInForeground(): Boolean = this@LiveWallpaperEngine.appInForeground
                 override fun onWindowChanged() = noteFloatingWindowChange()
+
+                override fun onDesktopSideWindowChange() = power.noteFloatingWindowShownOnDesktop()
                 override suspend fun buttonEnabled(): Boolean =
                     db.settingsDao().getBool(SettingsKeys.FLOATING_BUTTON_ENABLED, false)
                 override suspend fun canDrawOverlays(): Boolean =
@@ -727,6 +795,12 @@ class LiveWallpaperService : WallpaperService() {
                 )
                 override suspend fun buttonImageUri(): String =
                     db.settingsDao().getString(SettingsKeys.FLOATING_BUTTON_IMAGE_URI, "")
+
+                override suspend fun buttonSizeDp(): Int =
+                    db.settingsDao().getString(
+                        SettingsKeys.FLOATING_BUTTON_SIZE,
+                        SettingsKeys.FLOATING_BUTTON_SIZE_DEFAULT.toString(),
+                    )?.toIntOrNull() ?: SettingsKeys.FLOATING_BUTTON_SIZE_DEFAULT
             },
         )
         /** Touch / double-tap handling (see [TouchGestureController]). */
@@ -736,7 +810,7 @@ class LiveWallpaperService : WallpaperService() {
             density = applicationContext.resources.displayMetrics.density,
             host = object : TouchGestureController.Host {
                 override suspend fun doubleTapEnabled(): Boolean =
-                    db.settingsDao().getBool(SettingsKeys.DOUBLE_TAP_ENABLED, true)
+                    db.settingsDao().getBool(SettingsKeys.DOUBLE_TAP_ENABLED, false)
                 override fun requestSwitch() =
                     this@LiveWallpaperEngine.switchQueue.request(SOURCE_DOUBLE_TAP)
             },
@@ -763,7 +837,15 @@ class LiveWallpaperService : WallpaperService() {
                 override fun resetVideoFrameClock() {
                     renderer?.resetVideoFrameClock()
                 }
-                override fun nudgeGif() = gif.nudge()
+                override fun nudgeGif() {
+                    // ticker 还在 → nudge；被停掉了 → 按最后一次播放请求重播。
+                    if (gif.resumeFromHidden()) return
+                    // 连重播记录都没有（例如刚切过来）：让引擎重画当前媒体，
+                    // drawCurrentImage 的 GIF 分支会重新解码并起 ticker。
+                    if (lastDisplayedId > 0L && !engineDestroyed) {
+                        scope.launch { drawCurrentImage() }
+                    }
+                }
             },
         )
         /** Serialized switch queue (see [SwitchQueue]). */
@@ -982,9 +1064,151 @@ class LiveWallpaperService : WallpaperService() {
          * first surface event, which can happen after the settings flow emitted.
          */
         @Volatile private var videoSoundSetting = false
+
+        /** 壁纸音量 0–100（同理由：渲染器懒创建，设置可能先于它到达）。 */
+        @Volatile private var videoSoundVolumeSetting = SettingsKeys.VIDEO_SOUND_VOLUME_DEFAULT
+
+        /** 独立音量轨开关（同上）。 */
+        @Volatile private var videoSoundIndependentSetting = false
+
+        /**
+         * 应用「独立音量」：把壁纸音频换到**闹钟音量轨**。
+         *
+         * 响度上限由系统的「闹钟音量」决定。注意：音量键在 Android 上固定调**媒体
+         * 音量**（真机实测 7 次按键只动了 music 档），改壁纸响度要去系统声音设置里
+         * 调闹钟音量 —— 所以这次也去掉了"抬到满档"，那会让音量键看起来完全失效。
+         *
+         * 只换输出轨，不打断当前播放：AudioSession 会在下一个 PCM 块重建轨道。
+         */
+        private fun applyIndependentVolume(enabled: Boolean) {
+            renderer?.applyVideoSoundIndependent(enabled)
+            if (!enabled) return
+            try {
+                val am = getSystemService(android.media.AudioManager::class.java)
+                val current = am?.getStreamVolume(android.media.AudioManager.STREAM_ALARM) ?: -1
+                val max = am?.getStreamMaxVolume(android.media.AudioManager.STREAM_ALARM) ?: -1
+                AppLog.d(
+                    TAG,
+                    "Independent volume: alarm stream ${current}/${max} " +
+                        "(wallpaper loudness follows it; 0 = silent)"
+                )
+                // 上一版把这条轨抬到最大却没还原时，用户会一直在最大档上：记一条要点名，
+                // 方便事后按日志定位（设置页里有"恢复到 n"的按钮）。
+                if (current == max && max > 1) {
+                    AppLog.w(
+                        TAG,
+                        "Alarm stream is at max (${current}/${max}): a previous build " +
+                            "may not have restored it"
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+
     /** 视频循环播放（默认开）：关掉后视频只播一遍停在最后一帧，播完再切也失效。 */
     @Volatile private var videoLoopSetting = true
-        @Volatile private var lastDisplayedId = 0L
+        /**
+         * 屏幕上当前的媒体 id。
+         *
+         * **不是普通字段**：每一次写入都经过 [noteShown]，后者维护"上一张"的回退栈
+         * （悬浮按钮双击用到）。改字段值请只写 [lastDisplayedId]，别绕过它。
+         */
+        @Volatile private var lastDisplayedIdValue = 0L
+        private var lastDisplayedId: Long
+            get() = lastDisplayedIdValue
+            set(value) = noteShown(value)
+
+        /** 「上一张」的回退栈（纯逻辑在 ShownBackStack 里，有单测）。 */
+        private val backStack =
+            com.wallpaperswitcher.engine.ShownBackStack(BACK_STACK_KEEP)
+
+        /** 正在执行"回退切换"：这一趟 lastDisplayedId 变化不该再压栈。 */
+        @Volatile private var goingBack = false
+
+        /**
+         * 记录"屏幕上换成了 [mediaId]"，并在换新的时候把旧的那张压进回退栈。
+         *
+         * [mediaId] <= 0 表示"没有在播/切换失败"：只清当前 id，不动栈
+         * （否则一次失败会把历史也洗掉，"上一张"就再也回不去了）。
+         */
+        private fun noteShown(mediaId: Long) {
+            synchronized(backStack) {
+                lastDisplayedIdValue = mediaId
+                val fromBack = goingBack
+                if (fromBack) goingBack = false
+                backStack.onShown(mediaId, fromBack)
+            }
+        }
+
+        /**
+         * 「上一张」：把回退栈里的那一张推给切换队列。
+         *
+         * 只入队不等待——真正的应用走和手动切换同一条 [SwitchQueue]，失败由
+         * [MediaFailureRecovery] 兜底；连续双击会沿栈继续往前退。
+         *
+         * @return false 表示没有历史可退（调用方可以退回普通切换）。
+         */
+        internal fun requestPreviousFromOutside(source: String): Boolean {
+            if (activeEngine !== this) return false
+            if (!::db.isInitialized) {
+                AppLog.d(TAG, "previous: db not ready")
+                return false
+            }
+            val current = lastDisplayedIdValue
+            scope.launch {
+                // 1) 先在内存历史里退一格（这就是"上一张"，不多不少）。
+                var target = synchronized(backStack) {
+                    backStack.backTarget { candidate ->
+                        // 这里不能 suspend，用"轻量判据"：只要不是当前这张且 > 0。
+                        // 真正的可用性（存在/分组启用）在下面统一校验。
+                        candidate > 0L && candidate != current
+                    } ?: 0L
+                }
+                if (target > 0L && !isUsablePrevious(target, current)) {
+                    target = 0L
+                }
+                // 2) 历史里没有（刚装/刚重启/历史里只有当前这张）：用 recent_shown 播种。
+                if (target <= 0L) {
+                    val recent = try {
+                        db.recentDao().recentIds(HOME_SLOT, RECENT_FALLBACK_LIMIT)
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                    target = recent.firstOrNull { isUsablePrevious(it, current) } ?: 0L
+                    if (target > 0L) {
+                        // 把"当前这张"补进队列尾部，保证下次回退还能接上。
+                        synchronized(backStack) {
+                            backStack.onShown(current, fromBack = false)
+                            backStack.onShown(target, fromBack = false)
+                        }
+                    }
+                }
+                if (target <= 0L) {
+                    AppLog.d(TAG, "previous: no usable target (current=$current, depth=${backStack.depth})")
+                    return@launch
+                }
+                AppLog.d(TAG, "previous -> media=$target (current=$current, depth=${backStack.depth})")
+                goingBack = true
+                switchQueue.request(source, target)
+            }
+            return true
+        }
+
+        /**
+         * [id] 能不能作为"上一张"：存在、不是屏幕上这张、分组仍启用且适用本屏。
+         * 不然推上去只会失败 —— 用户看到的是"点了、提示了、画面没变"。
+         */
+        private suspend fun isUsablePrevious(id: Long, current: Long): Boolean {
+            if (id <= 0L || id == current) return false
+            return try {
+                val image = db.wallpaperImageDao().getImageById(id) ?: return false
+                val group = db.wallpaperGroupDao().getGroupById(image.groupId) ?: return false
+                group.isEnabled &&
+                    WallpaperTarget.fromName(group.target).suitsSlot(HOME_SLOT)
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         private var cachedScreenW = 0f
         private var cachedScreenH = 0f
@@ -1064,6 +1288,11 @@ class LiveWallpaperService : WallpaperService() {
                     // Only resume full speed if the wallpaper is actually
                     // visible: while the keyguard or another app still covers
                     // it (screen on), keep the low-power throttle active.
+                    Intent.ACTION_USER_PRESENT -> {
+                        // 解锁：开一个"几乎一定在桌面"的信任窗口并立刻重判
+                        // （UsageStats 在解锁时常常没有 launcher 的新事件）。
+                        floating.onScreenUnlocked()
+                    }
                     Intent.ACTION_SCREEN_ON -> {
                         power.refresh("screen-on")
                         // Unlocked: never release what the user is about to see
@@ -1072,7 +1301,8 @@ class LiveWallpaperService : WallpaperService() {
                         // Restart the video watchdog from now: the frozen
                         // screen-off window must never look like a stall.
                         renderer?.resetVideoFrameClock()
-                        floating.update()
+                        // 亮屏（可能直接就是解锁后的桌面）：同样开信任窗口。
+                        floating.onScreenUnlocked()
                     }
                 }
             }
@@ -1272,6 +1502,11 @@ class LiveWallpaperService : WallpaperService() {
                 host = object : PrefetchController.Host {
                     override fun isVisible(): Boolean = this@LiveWallpaperEngine.isVisible
                     override fun isInteractive(): Boolean = powerManager.isInteractive()
+                    override fun isVideoPlaying(): Boolean = try {
+                        renderer?.isVideoPlaying == true
+                    } catch (_: Throwable) {
+                        false
+                    }
                     override fun lastDisplayedId(): Long =
                         this@LiveWallpaperEngine.lastDisplayedId
                     override fun isFailed(mediaId: Long): Boolean = recovery.isFailed(mediaId)
@@ -1421,6 +1656,21 @@ class LiveWallpaperService : WallpaperService() {
                     }
                 } catch (_: Exception) {}
             }
+            // 图片柔化：三个键任一变化都立刻重绘当前静态图（拖滑块要实时看到效果）。
+            // 视频不吃这套参数，跟随下一张图片生效。
+            scope.launch {
+                try {
+                    kotlinx.coroutines.flow.combine(
+                        db.settingsDao().getValueFlow(SettingsKeys.BLUR_ENABLED),
+                        db.settingsDao().getValueFlow(SettingsKeys.BLUR_STRENGTH),
+                    ) { enabled, strength -> enabled to strength }
+                        .collect { (enabled, strength) ->
+                            val on = enabled == "true" && !isPreview
+                            val value = strength?.toIntOrNull() ?: SettingsKeys.BLUR_STRENGTH_DEFAULT
+                            renderer?.applyBlur(if (on) BlurTuning.radiusPx(value) else 0f)
+                        }
+                } catch (_: Exception) {}
+            }
             // Video sound (default off): applied live, so flipping the switch
             // either silences the video that is on screen right now or starts its
             // audio without a re-switch. The system live-wallpaper PREVIEW engine
@@ -1432,6 +1682,27 @@ class LiveWallpaperService : WallpaperService() {
                         videoSoundSetting = enabled
                         renderer?.applyVideoSound(enabled)
                     }
+                } catch (_: Exception) {}
+            }
+            // 壁纸音量（0–100）与「独立音量」：都实时生效，不用等下一次切换。
+            scope.launch {
+                try {
+                    db.settingsDao().getValueFlow(SettingsKeys.VIDEO_SOUND_VOLUME).collect { value ->
+                        val percent = (value?.toIntOrNull() ?: SettingsKeys.VIDEO_SOUND_VOLUME_DEFAULT)
+                            .coerceIn(0, 100)
+                        videoSoundVolumeSetting = percent
+                        renderer?.applyVideoSoundVolume(percent)
+                    }
+                } catch (_: Exception) {}
+            }
+            scope.launch {
+                try {
+                    db.settingsDao()
+                        .getValueFlow(SettingsKeys.VIDEO_SOUND_INDEPENDENT).collect { value ->
+                            val independent = value?.toBooleanStrictOrNull() == true
+                            videoSoundIndependentSetting = independent
+                            applyIndependentVolume(independent && !isPreview)
+                        }
                 } catch (_: Exception) {}
             }
             // 视频循环播放（默认开）：关掉后视频播完一遍就停在最后一帧。
@@ -1467,10 +1738,16 @@ class LiveWallpaperService : WallpaperService() {
                         db.settingsDao().getValueFlow(SettingsKeys.ROTATE_MISMATCH_ENABLED),
                         db.settingsDao().getValueFlow(SettingsKeys.ROTATE_MISMATCH_CW)
                     ) { enabledStr, cwStr ->
-                        (enabledStr?.toBooleanStrictOrNull() ?: true) to
-                            (cwStr?.toBooleanStrictOrNull() ?: true)
-                    }.collect { (enabled, clockwise) ->
-                        applyRotateSettingsLive(enabled, clockwise)
+                        // 行还没读到（null）时**不要**回落成 true：那等于把用户
+                        // 的"逆时针"临时改成"顺时针"，视频会反 180° 一下。
+                        if (enabledStr == null || cwStr == null) {
+                            null
+                        } else {
+                            (enabledStr.toBooleanStrictOrNull() ?: true) to
+                                (cwStr.toBooleanStrictOrNull() ?: true)
+                        }
+                    }.collect { pair ->
+                        if (pair != null) applyRotateSettingsLive(pair.first, pair.second)
                     }
                 } catch (_: Exception) {}
             }
@@ -1498,6 +1775,8 @@ class LiveWallpaperService : WallpaperService() {
                 val screenFilter = IntentFilter().apply {
                     addAction(Intent.ACTION_SCREEN_OFF)
                     addAction(Intent.ACTION_SCREEN_ON)
+                    // 解锁（含无密码的"上滑解锁"）：用来清缓存并重新判定悬浮按钮。
+                    addAction(Intent.ACTION_USER_PRESENT)
                 }
                 applicationContext.registerReceiver(screenStateReceiver, screenFilter)
             } catch (_: Exception) {}
@@ -1524,10 +1803,15 @@ class LiveWallpaperService : WallpaperService() {
                         db.settingsDao().getValueFlow(SettingsKeys.FLOATING_BUTTON_COLOR),
                         db.settingsDao().getValueFlow(SettingsKeys.FLOATING_BUTTON_ALPHA),
                         db.settingsDao().getValueFlow(SettingsKeys.FLOATING_BUTTON_TEXT),
-                        db.settingsDao().getValueFlow(SettingsKeys.FLOATING_BUTTON_IMAGE_URI)
-                    ) { colorHex, alphaStr, text, imageUri ->
-                        // [0] color, [1] alpha, [2] label, [3] picture URI
-                        arrayOf(colorHex, alphaStr, text, imageUri)
+                        db.settingsDao().getValueFlow(SettingsKeys.FLOATING_BUTTON_IMAGE_URI),
+                        // **大小也必须在这条 flow 里**：applyAppearance 少了它就会用默认 48dp，
+                        // 而这条 flow 在每次设置表失效时都会重新发（切换壁纸就会写表），
+                        // 于是按钮在每个切换/点击后都会从用户设的尺寸跳回 48 ——
+                        // 用户看到的就是"多次点击，悬钮尺寸会变化"。
+                        db.settingsDao().getValueFlow(SettingsKeys.FLOATING_BUTTON_SIZE),
+                    ) { colorHex, alphaStr, text, imageUri, sizeStr ->
+                        // [0] color, [1] alpha, [2] label, [3] picture URI, [4] size dp
+                        arrayOf(colorHex, alphaStr, text, imageUri, sizeStr)
                     }
                         .collect { values ->
                             val colorArgb = try {
@@ -1543,7 +1827,11 @@ class LiveWallpaperService : WallpaperService() {
                                     colorArgb,
                                     opacity,
                                     values[2] ?: SettingsKeys.FLOATING_BUTTON_TEXT_DEFAULT,
-                                    values[3].orEmpty()
+                                    values[3].orEmpty(),
+                                    values[4]?.toIntOrNull()?.coerceIn(
+                                        SettingsKeys.FLOATING_BUTTON_SIZE_MIN,
+                                        SettingsKeys.FLOATING_BUTTON_SIZE_MAX,
+                                    ) ?: SettingsKeys.FLOATING_BUTTON_SIZE_DEFAULT,
                                 )
                             }
                         }
@@ -1575,10 +1863,19 @@ class LiveWallpaperService : WallpaperService() {
                     val sh = cachedScreenH.takeIf { it > 0 } ?: metrics.heightPixels.toFloat()
                     renderer = WallpaperRenderer(applicationContext, holder).also {
                         it.initialize(sw, sh)
+                        // 旋转方向是**用户设置**，不是渲染器的默认值。新渲染器
+                        // （surface 重建、MIUI 重建壁纸引擎、进程被重启后）必须
+                        // 先继承引擎当前值，否则会以默认的"顺时针"起播：横屏视频
+                        // 就 180° 反着转，直到下一次设置推送/切换才恢复 —— 也就是
+                        // "锁屏解锁回到桌面后视频倒过来，一会儿才正常"。
+                        it.autoRotateMismatch = autoRotateMismatch
+                        it.autoRotateClockwise = autoRotateClockwise
                         // Sound only for the real wallpaper (never for the
                         // picker's preview engine), and only when enabled.
                         it.videoSoundEnabled = videoSoundSetting && !isPreview
                         it.videoLoopEnabled = videoLoopSetting
+                        it.applyVideoSoundVolume(videoSoundVolumeSetting)
+                        applyIndependentVolume(videoSoundIndependentSetting && !isPreview)
                         // The engine may be (re)created while our own UI is
                         // already in the foreground - MIUI tears the wallpaper
                         // down and instantiates it again all the time, and the
@@ -1646,6 +1943,24 @@ class LiveWallpaperService : WallpaperService() {
                                     videoSoundSetting = true
                                     renderer?.applyVideoSound(true)
                                 }
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    // 音量 / 独立音量轨同样可能在渲染器出生之前就被改过：补读一次。
+                    if (::db.isInitialized) {
+                        scope.launch {
+                            try {
+                                val dao = db.settingsDao()
+                                val vol = dao.getString(SettingsKeys.VIDEO_SOUND_VOLUME, "")
+                                    .toIntOrNull()?.coerceIn(0, 100)
+                                    ?: SettingsKeys.VIDEO_SOUND_VOLUME_DEFAULT
+                                val independent = dao.getBool(
+                                    SettingsKeys.VIDEO_SOUND_INDEPENDENT, false
+                                )
+                                videoSoundVolumeSetting = vol
+                                videoSoundIndependentSetting = independent
+                                renderer?.applyVideoSoundVolume(vol)
+                                applyIndependentVolume(independent && !isPreview)
                             } catch (_: Exception) {}
                         }
                     }
@@ -1956,25 +2271,121 @@ class LiveWallpaperService : WallpaperService() {
                 return
             }
             videoPassCount = 0
-            // 切回这段视频所属的分组：分组取片要更新该组的游标（group_schedule
-            // 的 lastMediaId），传 0 会绕过这份记账，导致同一个分组反复给出同一
-            // 张（实测：连点/连续切换都落在同一个 id 上，看起来"没换"）。
-            val groupId = try {
+            // 选片池 = **所有启用分组**（与定时/手动切换同一口径）：播完再切不是
+            // "在这个分组内部轮换"。以前这里把当前视频所属的 groupId 传下去，
+            // 引擎就只在该分组里选片（用户反馈：播完再切只在一个分组内换）。
+            // 传 0 走屏幕级选片，选中后同样会把 LAST_IMAGE_ID 落库
+            // （见 SwitchExecutor 的 setLong(LAST_IMAGE_ID, ...)），不会原地打转。
+            val shownGroup = try {
                 db.wallpaperImageDao().getImageById(shownId)?.groupId ?: 0L
             } catch (_: Exception) {
                 0L
             }
             AppLog.d(
                 TAG,
-                "Video pass finished: switching (repeats=$repeats group=$groupId)"
+                "Video pass finished: switching (repeats=$repeats fromGroup=$shownGroup, pool=all groups)"
             )
-            switchQueue.request(SOURCE_VIDEO_END, null, groupId)
+            // 「只切视频」：这一跳只落在动图上，别把图片切上来（那样视频轮换就断了）。
+            val onlyVideo = try {
+                dao.getBool(SettingsKeys.VIDEO_PLAY_TO_END_ONLY_VIDEO, false)
+            } catch (_: Exception) {
+                false
+            }
+            if (onlyVideo) {
+                val next = try {
+                    com.wallpaperswitcher.engine.MediaPick.nextMotion(
+                        db, WallpaperTarget.SLOT_HOME, shownId
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+                if (next == null) {
+                    AppLog.d(
+                        TAG,
+                        "Video pass finished: 只切视频 but there is no other motion media, keep playing"
+                    )
+                    return
+                }
+                AppLog.d(
+                    TAG,
+                    "Video pass finished: switching to motion media id=${next.id} (only-video)"
+                )
+                switchQueue.request(SOURCE_VIDEO_END, next.id)
+                return
+            }
+            // 与定时 tick / 解锁切换 / 下一张预览同源：顺序模式按分组走
+            // （walker 会自己跨组），随机/洗牌保持屏幕级池。
+            val autoGroup = try {
+                com.wallpaperswitcher.engine.GroupSchedulePlan
+                    .autoTriggerGroupId(db, WallpaperTarget.SLOT_HOME)
+            } catch (_: Exception) {
+                0L
+            }
+            switchQueue.request(SOURCE_VIDEO_END, null, autoGroup)
+        }
+
+        /**
+         * 快速前台探测。
+         *
+         * 系统那条"壁纸被遮挡"回调在这台 ROM 上要 250~430ms 才到（实测：点开
+         * 系统设置后，悬浮按钮 16.379 已经收了，回调 16.637 才来）。视频声音以前
+         * 只等这条回调，所以总比按钮慢半拍。
+         *
+         * 这里用 UsageStats 自己轮询"最前面是哪个包"（悬浮按钮早就在走这条路，
+         * 所以它总是先反应）：
+         *  - 别的 App 到前台 → 立刻按"被遮挡"处理（停声音、收按钮）；
+         *  - 回到桌面 → 立刻松开（恢复声音/按钮）。
+         * 遮挡回调仍然保留，谁先到听谁的。
+         *
+         * 开销：只在壁纸可见时跑；有视频在放或悬浮按钮开着时 250ms 一次，
+         * 否则 1s 一次（每次是一次 UsageStats 查询，1~3ms）；切后台就停。
+         */
+        private val FAST_WATCH_MS = 250L
+        private val FAST_WATCH_IDLE_MS = 1_000L
+        private var fastWatchJob: kotlinx.coroutines.Job? = null
+
+        private fun startFastForegroundWatch() {
+            if (isPreview) return
+            if (fastWatchJob?.isActive == true) return
+            fastWatchJob = scope.launch {
+                AppLog.d(TAG, "Fast foreground watch started")
+                while (isActive && !engineDestroyed) {
+                    if (!isVisible) {
+                        delay(FAST_WATCH_IDLE_MS)
+                        continue
+                    }
+                    val interesting = renderer?.isVideoPlaying == true || floating.isEnabled()
+                    try {
+                        val top = com.wallpaperswitcher.engine.LauncherForeground
+                            .topForegroundPackage(applicationContext)
+                        val launcher = com.wallpaperswitcher.engine.LauncherForeground
+                            .launcherPackage(applicationContext)
+                        if (top != null && launcher != null) {
+                            if (top != launcher && top != applicationContext.packageName) {
+                                // 别的 App 到前台：立刻停声音 + 收按钮。
+                                power.setVisibleInput(false)
+                                power.refresh("usagestats")
+                                floating.dismissNow()
+                            } else if (top == launcher) {
+                                // 回到桌面：立刻松开。
+                                power.setVisibleInput(true)
+                                power.refresh("usagestats")
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // 查询失败：退回原有的遮挡回调路径。
+                    }
+                    delay(if (interesting) FAST_WATCH_MS else FAST_WATCH_IDLE_MS)
+                }
+                AppLog.d(TAG, "Fast foreground watch stopped")
+            }
         }
 
         override fun onVisibilityChanged(visible: Boolean) {
             try {
                 AppLog.d(TAG, "Visibility changed: visible=$visible (preview=$isPreview)")
                 isVisible = visible
+                if (visible) startFastForegroundWatch()
                 if (visible) resumeOnNextAppExit = false
                 // The callback is authoritative for the power-save input too (it
                 // also clears the optimistic value set when our own UI closed).
@@ -1982,7 +2393,8 @@ class LiveWallpaperService : WallpaperService() {
                 if (visible) {
                     cancelMediaReleaseWhileLocked()
                     selfHealTimerService()
-                    floating.update()
+                    // 回到桌面：**立刻**显示悬钮（不等 900ms 的看门狗）。
+                    floating.onWallpaperVisible()
                     power.refresh("visibility")
                     // Retry the EGL setup if it failed earlier on this device
                     // (some drivers fail the first attempt, leaving the
@@ -2244,7 +2656,7 @@ class LiveWallpaperService : WallpaperService() {
                     // has to run (same rule as BootReceiver / ensureRunning).
                     val dao = db.settingsDao()
                     val needed = dao.getBool(SettingsKeys.SERVICE_ENABLED, false) ||
-                        dao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, true)
+                        dao.getBool(SettingsKeys.LOCK_TIMER_ENABLED, false)
                     if (needed) {
                         AppLog.d(TAG, "Timer enabled but service not running, restarting (engine watchdog)")
                         WallpaperSwitchService.start(applicationContext)
@@ -2405,10 +2817,23 @@ class LiveWallpaperService : WallpaperService() {
             renderer?.setEnhanceMode(mode)
         }
 
+        /** 设置页改了柔化参数：直接推给渲染器（见 [applyBlurFromSettings]）。 */
+        internal fun applyBlurNow(radiusPx: Float) {
+            renderer?.applyBlur(radiusPx)
+        }
+
         private fun applyRotateSettingsLive(enabled: Boolean, clockwise: Boolean) {
-            if (autoRotateMismatch == enabled && autoRotateClockwise == clockwise) return
+            val changed = autoRotateMismatch != enabled || autoRotateClockwise != clockwise
             autoRotateMismatch = enabled
             autoRotateClockwise = clockwise
+            if (!changed) {
+                // 引擎状态没变，但**渲染器可能是刚重建的**（surface/引擎重建后
+                // 它带着默认值）。只比较引擎字段就会把它留在默认方向上，
+                // 所以这里仍然把值推一遍；下面那些"重新解码/重画"只在真变化时做。
+                renderer?.autoRotateMismatch = enabled
+                renderer?.autoRotateClockwise = clockwise
+                return
+            }
             // A prefetch decoded under the previous setting would carry the
             // wrong orientation; drop it so the next switch decodes fresh.
             prefetch.clear()
@@ -2498,7 +2923,12 @@ class LiveWallpaperService : WallpaperService() {
         private fun isUserTapSource(source: String): Boolean =
             source == SOURCE_FLOATING ||
                 source == SOURCE_DOUBLE_TAP ||
-                source == SOURCE_MANUAL
+                source == SOURCE_MANUAL ||
+                // 「上一张」（悬钮双击）也是用户主动要的结果：不列入这里的话，
+                // 它会被当成"自动切换"，在刚点过一下（USER_SWITCH_GRACE_MS 内）
+                // 时直接被丢弃 —— 用户看到的就是"刚切过再双击，有提示但不回退，
+                // 等一会再双击才行"。
+                source == SOURCE_FLOATING_PREVIOUS
 
         /**
          * Release optional memory on system low-memory pressure: the
@@ -2591,6 +3021,9 @@ class LiveWallpaperService : WallpaperService() {
          * True when this engine is visible and its EGL surface is ready to
          * present. See [isRenderSurfaceReady] for why the timer cares.
          */
+        /** 壁纸此刻是否对用户可见；引擎还没建好渲染器时返回 null。 */
+        internal fun wallpaperVisibleNow(): Boolean? = renderer?.powerSaveMode?.let { !it }
+
         internal fun isRenderSurfaceReadyNow(): Boolean =
             surfaceReady && renderer?.isSurfaceReady() == true
 
@@ -2702,9 +3135,10 @@ class LiveWallpaperService : WallpaperService() {
                     val dao = db.settingsDao()
                     val imageDao = db.wallpaperImageDao()
                     applyClarityMode()
+                    applyBlurMode()
                     applyKenBurnsMode()
                     autoRotateMismatch = try {
-                        dao.getBool(SettingsKeys.ROTATE_MISMATCH_ENABLED, true)
+                        dao.getBool(SettingsKeys.ROTATE_MISMATCH_ENABLED, false)
                     } catch (_: Exception) {
                         true
                     }
@@ -2841,6 +3275,14 @@ class LiveWallpaperService : WallpaperService() {
                             }
                             MediaTypes.GIF -> {
                                 clearCurrentBitmap()
+                                // 从视频切到 GIF：**视频会话必须一起停**。
+                                // 以前这里只置 markInactive() 标志，解码线程和
+                                // AudioTrack 都还在跑 —— 用户听到的就是"切走了声音
+                                // 还在响、过一会儿才停"（而且视频还在白耗电）。
+                                // stopVideo() 是非阻塞的，内部会 audio.stop()
+                                //（24ms 淡出 + pause + flush，不会听到上一段的尾巴）。
+                                video.cancelHealthMonitor()
+                                r.stopVideo()
                                 video.markInactive()
                                 mainHandler.post { gif.play(image.uri, currentScaleMode, image.id) }
                                 gif.startHealthMonitor(image.id, image.uri)
@@ -2900,6 +3342,8 @@ class LiveWallpaperService : WallpaperService() {
                                             "fills=${if (shownBmp != null && bmpOk) bitmapLoader.bitmapFillsScreen(shownBmp, sw, sh) else false})"
                                     )
                                 }
+                                // 先静音再解码（同上：不能等新图解码完才停旧视频的声音）。
+                                r.silenceVideoAudioForSwitch()
                                 AppLog.d(TAG, "drawCurrentImage loading bitmap: ${LogText.short(image.uri)}")
                                 // Decode against the actual wallpaper Surface
                                 // size: on tablets the display metrics can lag
@@ -2959,14 +3403,43 @@ class LiveWallpaperService : WallpaperService() {
          * every switch/redraw so the user's choice applies to the next media.
          */
         private suspend fun applyClarityMode() {
+            // 键缺失/读失败都按"关"处理，与 ClarityMode.normalize(null) 和设置页
+            // collect 路径一致："auto" 是历史开启值，不能当回退默认（否则读失败时
+            // 这条兜底路径会把清晰度增强悄悄打开）。
             val mode = try {
-                db.settingsDao().getString(SettingsKeys.CLARITY_MODE, "auto")
+                db.settingsDao().getString(SettingsKeys.CLARITY_MODE, ClarityMode.OFF)
             } catch (_: Exception) {
-                "auto"
+                ClarityMode.OFF
             }
             renderer?.sharpnessScale = if (isPreview) 0f else ClarityMode.sharpnessScale(mode)
             renderer?.setQualityBoost(!isPreview && ClarityMode.boostsQuality(mode))
             renderer?.setEnhanceMode(if (isPreview) EnhanceMode.BUILT_IN else currentEnhanceMode())
+        }
+
+        /**
+         * Sync the image-blur setting into the renderer. Called before every
+         * switch/redraw, next to [applyClarityMode].
+         *
+         * 只影响图片壁纸（视频这一档用户还没要）；预览引擎一律不模糊 ——
+         * 和清晰度增强同一个理由：预览帧由系统选择器合成，多花的采样只会拖慢它。
+         */
+        private suspend fun applyBlurMode() {
+            val dao = db.settingsDao()
+            val enabled = try {
+                dao.getBool(SettingsKeys.BLUR_ENABLED, false)
+            } catch (_: Exception) {
+                false
+            }
+            val strength = try {
+                dao.getLong(
+                    SettingsKeys.BLUR_STRENGTH,
+                    SettingsKeys.BLUR_STRENGTH_DEFAULT.toLong(),
+                ).toInt()
+            } catch (_: Exception) {
+                SettingsKeys.BLUR_STRENGTH_DEFAULT
+            }
+            val active = enabled && !isPreview
+            renderer?.applyBlur(if (active) BlurTuning.radiusPx(strength) else 0f)
         }
 
         /**

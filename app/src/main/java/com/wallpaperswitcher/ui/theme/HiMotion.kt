@@ -27,6 +27,9 @@ object HiMotion {
     /** 页面进场、展开收起。 */
     const val MediumMs = 240
 
+    /** 子页面切换（新页滑入 + 淡入）：HyperOS 的观感约 280ms。 */
+    const val PageMs = 280
+
     /** 大范围移动（整页位移）。 */
     const val LongMs = 360
 

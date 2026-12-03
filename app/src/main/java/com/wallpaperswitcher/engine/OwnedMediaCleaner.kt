@@ -47,8 +47,10 @@ object OwnedMediaCleaner {
                 if (!root.isDirectory) continue
                 val referenced = try {
                     dao.getUrisLike("file://${root.absolutePath}%").toHashSet()
-                } catch (_: Throwable) {
-                    HashSet<String>()
+                } catch (t: Throwable) {
+                    // 取不到引用集合 ≠ 没有引用：跳过本目录，宁可不删。
+                    AppLog.w(TAG, "reference lookup failed, skipping files/$sub: ${t.javaClass.simpleName}")
+                    continue
                 }
                 root.walkTopDown()
                     .filter { it.isFile }
@@ -80,8 +82,10 @@ object OwnedMediaCleaner {
                 if (!root.isDirectory) continue
                 val referenced = try {
                     dao.getUrisLike("file://${root.absolutePath}%").toHashSet()
-                } catch (_: Throwable) {
-                    HashSet<String>()
+                } catch (t: Throwable) {
+                    // 取不到引用集合 ≠ 没有引用：跳过本目录，宁可不删。
+                    AppLog.w(TAG, "reference lookup failed, skipping files/$sub: ${t.javaClass.simpleName}")
+                    continue
                 }
                 var removed = 0
                 var freed = 0L

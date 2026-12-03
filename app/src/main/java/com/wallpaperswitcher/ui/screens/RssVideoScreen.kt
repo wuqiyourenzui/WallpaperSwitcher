@@ -1,10 +1,12 @@
 package com.wallpaperswitcher.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -99,6 +102,25 @@ fun RssVideoScreen(
     var errorHandled by remember { mutableStateOf(false) }
     var articleHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var showGroupPicker by remember { mutableStateOf(false) }
+    /** 「新建分组」弹层（与网盘 view 同一套流程）。 */
+    var creatingGroup by remember { mutableStateOf(false) }
+    var newGroupName by remember { mutableStateOf("") }
+    /**
+     * 原生播放器重试到上限仍失败时置 true：退回站点自己的播放页（WebView）。
+     * 有些源的流只有站点播放器能放（合成播放页出不了画），这条兜底不能丢；
+     * 置位后不再切回原生，避免「原生失败 → 站点 → 又切回原生」来回跳。
+     */
+    var useSitePlayer by remember(article.guid) { mutableStateOf(false) }
+    /**
+     * 当前播放地址是"复用来的"（缓存/正文里直接抠的）还是"刚解析出来的"。
+     *
+     * 只有复用来的才值得"清缓存 + 重新解析"再试一次（签名过期是常态）；
+     * 刚解析出来就放不动的，多半是原生播放器跟这条流的兼容问题（CORS/加密/编码），
+     * 再解析两遍只是让用户多等两次重新加载 —— 直接退回站点播放页。
+     */
+    var playUrlFromCache by remember(article.guid) { mutableStateOf(false) }
+    /** 原生播放失败后"补一轮强制 Referer 请求头"的开关（只多试一次）。 */
+    var headerRetry by remember(article.guid) { mutableStateOf(false) }
     /**
      * 站点播放器真正在用的媒体地址（从页面 DOM 里读出来的）。
      *
@@ -119,6 +141,19 @@ fun RssVideoScreen(
             state = VideoState.RuleHtml(known.first, known.first, known.second)
             return@LaunchedEffect
         }
+        errorHandled = false
+        // 刚解析过同一个视频 → 直接用记下来的地址起播，省掉一整轮"抓正文 + 抠地址"。
+        // 播放失败会 invalidate 这条记录并走下面的重新解析。
+        val cacheKey = "${article.sourceId}:${article.guid}"
+        val cached = if (attempt == 0) RssVideoUrlCache.get(cacheKey) else null
+        if (cached != null) {
+            AppLog.d(TAG, "play cached url (${cached.url.takeLast(60)})")
+            articleHeaders = cached.headers
+            mediaKey++
+            playUrlFromCache = true
+            state = VideoState.RuleHtml("", cached.url, cached.headers)
+            return@LaunchedEffect
+        }
         state = VideoState.Loading
         val headers = try {
             LegadoRss.requestHeaders(article)
@@ -127,7 +162,21 @@ fun RssVideoScreen(
         }
         // 同时带上会话 cookie（登录态源取流常常要它）；导入器自己会合并源的
         // `header`（Referer/UA）并把 Referer 兜到源的 origin。
-        articleHeaders = headers + cookieHeadersFor(article.link)
+        articleHeaders = withOriginHeaders(article, headers + cookieHeadersFor(article.link))
+        // 列表行里已经带着正文的（有些源列表就给了直链）：先就地抠一次地址，
+        // 抠到就直接起播，省掉"抓整篇 + 跑规则（Rhino）"那一轮网络与求值。
+        // 地址过期也没关系：播放失败会清缓存并重走下面这条完整解析。
+        if (attempt == 0 && article.content.isNotBlank()) {
+            val inline = extractVideoUrl(article.content, article.link)
+            if (inline != null) {
+                AppLog.d(TAG, "inline content url, play immediately: ${inline.takeLast(60)}")
+                mediaKey++
+                playUrlFromCache = true
+                state = VideoState.RuleHtml("", inline, articleHeaders)
+                RssVideoUrlCache.put(cacheKey, inline, articleHeaders)
+                return@LaunchedEffect
+            }
+        }
         // 第 2 次起强制重抓：缓存里的地址可能带着过期签名。
         val content = try {
             viewModel.loadRssArticleContent(article, force = attempt > 0)
@@ -155,163 +204,266 @@ fun RssVideoScreen(
         val raw = content?.html.orEmpty()
         if (raw.contains('<')) {
             AppLog.d(TAG, "rule content is HTML (${raw.length}B) -> render it as-is")
+            playUrlFromCache = false
             state = VideoState.RuleHtml(raw, url, articleHeaders)
+            RssVideoUrlCache.put("${article.sourceId}:${article.guid}", url, articleHeaders)
             return@LaunchedEffect
         }
         AppLog.d(
             TAG,
             "rule content is a media url -> play the RULE's url directly: ${url.take(130)}",
         )
+        playUrlFromCache = false
         state = VideoState.RuleHtml("", url, articleHeaders)
+        RssVideoUrlCache.put("${article.sourceId}:${article.guid}", url, articleHeaders)
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // 顶部只留一条标题 + 返回：播放页不需要别的东西。
-        androidx.compose.material3.Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            androidx.compose.foundation.layout.Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+    // 播放地址：规则给的那条，或站点 DOM 里读出来的那条（加密源只有站点自己解得开）。
+    val playing = state as? VideoState.RuleHtml
+    val playUrl = resolvedMediaUrl ?: playing?.mediaUrl
+    // 播放头：缓存里存的可能是补齐 Referer 之前的记录，这里再兜一次。
+    // headerRetry = true 时强制把 Referer 换成文章页本身（CDN 只认这个）。
+    val playHeaders = withOriginHeaders(
+        article,
+        playing?.headers ?: articleHeaders,
+        forceReferer = headerRetry,
+    )
+
+    /** 原生播放器报错：先重抓正文换新地址（签名过期是常态），仍放不动则退回站点播放页。 */
+    fun handlePlaybackFailure(reason: String) {
+        AppLog.w(
+            TAG,
+            "native playback failed: $reason (attempt=$attempt cached=$playUrlFromCache)",
+        )
+        // 地址可能只是签名过期：丢掉缓存，重试那条路会重新解析。
+        RssVideoUrlCache.invalidate("${article.sourceId}:${article.guid}")
+        // 1) 地址是复用来的 → 可能是签名过期：清缓存重新解析再试。
+        val worthRetry = playUrlFromCache && !errorHandled && attempt + 1 < MAX_ATTEMPTS
+        if (worthRetry) {
+            errorHandled = true
+            attempt++
+            return
+        }
+        // 2) 刚解析出来的地址也放不动，先补一轮最严格的请求头（Referer=文章页）再试：
+        //    不少站点 CDN 缺 Referer 直接 403，而规则里未必写了 Referer。
+        if (!headerRetry) {
+            headerRetry = true
+            mediaKey++
+            return
+        }
+        // 刚解析出来就放不动（CORS / 加密 / 编码兼容），或者重试也用完了：
+        // 退回站点自己的播放页 —— 别再让用户多看两遍"重新加载"。
+        AppLog.w(TAG, "falling back to the site player")
+        useSitePlayer = true
+    }
+
+    // 起播前记一行：主机 + 带上的请求头名字（值是 Cookie/Referer，不进日志）。
+    // 排查"某个源放不出来"时，这一行能直接看出是不是缺 Referer / 缺 Cookie。
+    LaunchedEffect(playUrl, headerRetry) {
+        val url = playUrl ?: return@LaunchedEffect
+        val host = try {
+            java.net.URI(url).host ?: "?"
+        } catch (_: Throwable) {
+            "?"
+        }
+        AppLog.d(
+            TAG,
+            "native play: host=$host headers=${playHeaders.keys.sorted()} " +
+                "referer=${playHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.take(60)}",
+        )
+    }
+
+    // 外壳与网盘（WebDAV）的查看器一致：黑底、顶部标题 + 返回、底部提示 + 添加到分组。
+    // 播放交给原生 Media3（原来是套 WebView 让站点播放器出画，按钮/手势都不统一）。
+    androidx.compose.material3.Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = Color.Black,
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onCancel) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = stringResource(R.string.action_back),
-                    )
-                }
                 Text(
                     text = article.title.ifBlank { stringResource(R.string.rss_video_title) },
-                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.weight(1f),
                 )
-                // 有可播地址时才给「加入分组」：下载的就是这条地址
-                // （m3u8 会由导入器拉全部分片再合成 mp4），没地址可存就没意义。
-                // 地址可以来自规则解析（下面解析成功时）或站点 DOM（见 resolvedMediaUrl）。
-                val canSave = (state as? VideoState.RuleHtml)?.mediaUrl != null || resolvedMediaUrl != null
-                if (canSave) {
-                    IconButton(onClick = { showGroupPicker = true }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
-                            contentDescription = stringResource(R.string.rss_video_save),
-                            tint = MaterialTheme.colorScheme.primary,
+                TextButton(onClick = onCancel) {
+                    Text(stringResource(R.string.action_back), color = Color.White)
+                }
+            }
+
+            Box(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                when (val current = state) {
+                    is VideoState.RuleHtml -> if (playUrl != null && !useSitePlayer) {
+                        // 有地址就用原生播放器（与网盘同一套：ExoPlayer + 请求头 + 1080 封顶）。
+                        RssVideoPlayer(
+                            url = playUrl,
+                            headers = current.headers,
+                            modifier = Modifier.fillMaxSize(),
+                            mediaKey = mediaKey,
+                            onError = { reason -> handlePlaybackFailure(reason) },
                         )
+                    } else {
+                        // 纯 HTML 规则源（规则自己拼播放器标签）：只有渲染规则页才出画。
+                        RssSitePlayer(
+                            pageUrl = article.link,
+                            modifier = Modifier.fillMaxSize(),
+                            headers = current.headers,
+                            ruleHtml = current.html.takeIf { it.isNotBlank() },
+                            // 原生放不动时，这条地址仍交给站点播放器直接播。
+                            mediaUrl = playUrl,
+                        )
+                    }
+
+                    VideoState.Sniffing -> if (resolvedMediaUrl != null && !useSitePlayer) {
+                        // 地址已经从站点 DOM 里读到了 → 交回原生播放器。
+                        RssVideoPlayer(
+                            url = resolvedMediaUrl!!,
+                            headers = articleHeaders,
+                            modifier = Modifier.fillMaxSize(),
+                            mediaKey = mediaKey,
+                            onError = { reason -> handlePlaybackFailure(reason) },
+                        )
+                    } else {
+                        // 还没有地址：先让站点自己的播放页跑起来，从 DOM 里把地址读回来。
+                        RssSitePlayer(
+                            pageUrl = article.link,
+                            modifier = Modifier.fillMaxSize(),
+                            headers = articleHeaders,
+                            onStreamFound = { url, _ -> resolvedMediaUrl = url },
+                        )
+                    }
+
+                    VideoState.Loading -> HiLoadingHint(
+                        text = stringResource(R.string.rss_video_loading),
+                    )
+
+                    is VideoState.Failed -> Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.rss_video_failed),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.8f),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (attempt + 1 < MAX_ATTEMPTS) {
+                                TextButton(onClick = {
+                                    errorHandled = false
+                                    attempt++
+                                }) {
+                                    Text(stringResource(R.string.rss_reload), color = Color.White)
+                                }
+                            }
+                            TextButton(onClick = onCancel) {
+                                Text(stringResource(R.string.action_back), color = Color.White)
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            when (val current = state) {
-                // 规则输出是 HTML → 按规则渲染（h视频那类源的正路）。
-                // 规则输出是一条地址 → 仍然用规则的地址，只是交给 WebView 自带
-                // 播放器（见 RssSitePlayer 的 mediaUrl）。
-                is VideoState.RuleHtml -> RssSitePlayer(
-                    pageUrl = article.link,
-                    modifier = Modifier.fillMaxSize(),
-                    headers = current.headers,
-                    ruleHtml = current.html.takeIf { it.isNotBlank() },
-                    mediaUrl = current.mediaUrl,
+            // 底部：和网盘查看器一样的一行（说明 + 添加到分组）。
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.online_viewer_online_hint),
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.weight(1f),
                 )
-
-                VideoState.Loading -> HiLoadingHint(
-                    text = stringResource(R.string.rss_video_loading),
-                )
-
-                // 规则解不出（strencode2 这类只有站点自己解得开的加密地址）→
-                // 加载**站点自己的播放页**，让站点的 JS 起播放器；
-                // 再从 DOM 里把真地址读回来给「加入分组」用。
-                VideoState.Sniffing -> RssSitePlayer(
-                    pageUrl = article.link,
-                    modifier = Modifier.fillMaxSize(),
-                    headers = articleHeaders,
-                    onStreamFound = { url, _ -> resolvedMediaUrl = url },
-                )
-
-                is VideoState.Failed -> Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                TextButton(
+                    enabled = playUrl != null,
+                    onClick = { showGroupPicker = true },
                 ) {
-                    Text(
-                        text = stringResource(R.string.rss_video_failed),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    androidx.compose.foundation.layout.Row(
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (attempt + 1 < MAX_ATTEMPTS) {
-                            TextButton(onClick = { attempt++ }) {
-                                Text(stringResource(R.string.rss_reload))
-                            }
-                        }
-                        TextButton(onClick = onCancel) {
-                            Text(stringResource(R.string.action_back))
-                        }
-                    }
+                    Text(stringResource(R.string.online_viewer_add_to_group))
                 }
             }
         }
     }
 
-    // 「加入分组」：把当前这条视频（mp4 直接下；m3u8 由导入器拉分片合成 mp4）
-    // 下载进选定的壁纸分组 —— 复用订阅源那条导入管线。
-    // 优先用**站点 DOM 里读到的地址**：站点用 `strencode2` 加密时规则那条解不开，
-    // 但站点自己的 JS 解开了，DOM 里就有真地址；规则解出来的作为兜底。
-    val playing = state as? VideoState.RuleHtml
-    // 优先用**站点 DOM 里读到的地址**（站点自己解密出来的那条）；规则顺带抠出的
-    // 地址作为兜底。
-    val pickUrl = resolvedMediaUrl ?: playing?.mediaUrl
-    if (showGroupPicker && pickUrl != null) {
-        val headers = playing?.headers ?: articleHeaders
+    // 「添加到分组」：和网盘 view 用**同一个**选分组弹层（含「新建分组…」）。
+    if (showGroupPicker && playUrl != null) {
         val groups by viewModel.groups.collectAsStateWithLifecycle()
-        AlertDialog(
-            onDismissRequest = { showGroupPicker = false },
-            title = { Text(stringResource(R.string.rss_pick_group)) },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    Text(
-                        stringResource(R.string.online_group_auto),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                viewModel.addRssImagesToGroup(
-                                    article, listOf(pickUrl), 0L, headers,
-                                )
-                                showGroupPicker = false
-                            }
-                            .padding(vertical = 12.dp),
-                    )
-                    groups.forEach { group ->
-                        Text(
-                            group.name,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.addRssImagesToGroup(
-                                        article, listOf(pickUrl), group.id, headers,
-                                    )
-                                    showGroupPicker = false
-                                }
-                                .padding(vertical = 12.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+        GroupPickerDialog(
+            groups = groups,
+            onDismiss = { showGroupPicker = false },
+            onPick = { groupId ->
+                showGroupPicker = false
+                viewModel.addRssImagesToGroup(article, listOf(playUrl), groupId, playHeaders)
+            },
+            onCreateGroup = { creatingGroup = true },
+        )
+    }
+    // 新建分组 → 建完立刻把这条视频下进去（与网盘同一套流程）。
+    if (creatingGroup) {
+        CreateGroupDialog(
+            name = newGroupName,
+            onNameChange = { newGroupName = it },
+            onConfirm = {
+                val name = newGroupName.trim()
+                creatingGroup = false
+                newGroupName = ""
+                showGroupPicker = false
+                if (name.isNotEmpty() && playUrl != null) {
+                    viewModel.createGroupAndOpen(name) { newId ->
+                        if (newId > 0L) {
+                            viewModel.addRssImagesToGroup(
+                                article, listOf(playUrl), newId, playHeaders,
+                            )
+                        }
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showGroupPicker = false }) {
-                    Text(stringResource(R.string.action_cancel))
-                }
+            onDismiss = {
+                creatingGroup = false
+                newGroupName = ""
             },
         )
     }
+}
+
+/**
+ * 播放/下载用的请求头：规则给的 + cookie，再补上 **Referer / Origin**。
+ *
+ * 为什么必须补：不少站点的 CDN（Pornhub 的 ev.phncdn.com 这类）缺 Referer 直接 403，
+ * 而"阅读"规则里通常只写了 UA —— 于是下载（导入器自己会兜 origin）能成，
+ * 原生播放却一直失败、最后退回站点播放页（用户报的现象）。
+ *
+ * [forceReferer] = true 时把 Referer 一律换成文章页本身（第二轮重试用）。
+ */
+private fun withOriginHeaders(
+    article: RssArticle,
+    base: Map<String, String>,
+    forceReferer: Boolean = false,
+): Map<String, String> {
+    val origin = try {
+        com.wallpaperswitcher.engine.OnlineSourceRules.originOf(article.link)
+    } catch (_: Throwable) {
+        null
+    }
+    val out = LinkedHashMap(base)
+    if (forceReferer || out.keys.none { it.equals("Referer", ignoreCase = true) }) {
+        val referer = article.link.takeIf { it.startsWith("http") }
+            ?: origin?.let { "$it/" }
+        if (referer != null) out["Referer"] = referer
+    }
+    if (out.keys.none { it.equals("Origin", ignoreCase = true) } && origin != null) {
+        out["Origin"] = origin
+    }
+    return out
 }
 
 /**

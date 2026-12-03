@@ -1,5 +1,8 @@
 package com.wallpaperswitcher.ui
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import android.widget.Toast
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -21,8 +24,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.*
@@ -70,6 +75,33 @@ fun WallpaperSwitcherApp(
     var currentScreen by rememberSaveable(stateSaver = ScreenSaver) {
         mutableStateOf<Screen>(Screen.Home)
     }
+    /**
+     * 每个 Tab 的"上次停在哪一屏"。
+     *
+     * 用户的要求是：从某个 Tab 离开、再点回来，**还是离开时那一屏**（不要重置）。
+     * WebDAV 的目录浏览是 Tab 内部状态（本来就保留），但"订阅 → 某个源的文章列表"
+     * "设置 → 某个子页面"是 app 级 currentScreen，切 Tab 会被覆盖成根页 —— 这三个
+     * slot 就是记这个的：切走时记下，点回 Tab 时还原。
+     *
+     * 只记"自解释"的页面（各自进入时会自己按 id 拉数据）：分组详情不在此列 ——
+     * 它依赖点进来时的 selectGroup()，裸还原会是一个空页。
+     */
+    var homeTabScreen by remember { mutableStateOf<Screen>(Screen.Home) }
+    var subsTabScreen by remember { mutableStateOf<Screen>(Screen.Subscriptions) }
+    var settingsTabScreen by remember { mutableStateOf<Screen>(Screen.Settings) }
+    /** 把当前所在页面记进它所属 Tab 的槽位（只在"点底栏离开"时调用）。 */
+    fun rememberTabPosition() {
+        when (val screen = currentScreen) {
+            is Screen.Home, is Screen.GroupDetail -> homeTabScreen = screen
+            is Screen.Subscriptions, is Screen.SubscriptionArticles -> subsTabScreen = screen
+            is Screen.Settings, is Screen.Recent, is Screen.Storage,
+            is Screen.WallpaperSettings, is Screen.SwitchMethods, is Screen.FolderScan,
+            is Screen.ButtonAppearance, is Screen.Appearance, is Screen.OnlineSources,
+            -> settingsTabScreen = screen
+            else -> Unit
+        }
+    }
+
     // 订阅源文章的全屏页面（画在普通窗口里，视频只在非对话框窗口里能合成）。
     // 视频还是图片由 RssArticleScreen **按正文内容**判，打开时只管把文章交过去。
     var rssArticle by remember {
@@ -90,6 +122,10 @@ fun WallpaperSwitcherApp(
     // 首启自检向导: auto-open once (a missing settings row reads as "not
     // done"), then re-openable from 设置 → 使用向导.
     val wizardDone by viewModel.setupWizardDone.collectAsStateWithLifecycle()
+    // 订阅源列表：`StateFlow.value` 不是 Compose 快照状态，直读不会建立订阅 ——
+    // 源列表是异步从库里查出来的，首帧为空且**加载完成后也不会重组**（表现为
+    // 「登录」按钮不出现、文章覆盖层拿不到源）。改成收集状态。
+    val rssSources by viewModel.rssSources.collectAsStateWithLifecycle()
     var showWizard by rememberSaveable { mutableStateOf(false) }
     var wizardAutoShown by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(wizardDone) {
@@ -253,14 +289,41 @@ fun WallpaperSwitcherApp(
         currentScreen = target?.let { Screen.SubscriptionArticles(it) } ?: Screen.Subscriptions
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            // HyperOS/Miuix 风格：左对齐大标题、透明底，内容从标题下方滚过。
-            TopAppBar(
-                title = {
-                    // 标题随页面交叉淡入淡出（只动一段文字，代价可忽略）。
-                    val titleText = when (currentScreen) {
+    // ---- 主页面（底栏四个 Tab）切换：底栏点击与左右滑动共用同一段逻辑 ----
+    val onSubscriptionsTab = currentScreen is Screen.Subscriptions ||
+        currentScreen is Screen.SubscriptionArticles ||
+        currentScreen is Screen.RssLogin ||
+        currentScreen is Screen.RssSourceEdit
+    val currentTabIndex = when {
+        currentScreen.isSettingsPage() -> 3
+        currentScreen is Screen.WebDav -> 2
+        onSubscriptionsTab -> 1
+        else -> 0
+    }
+    val selectTab: (Int) -> Unit = { index ->
+        // 离开子页时顺手关掉它自己的浏览器叠层。
+        rssArticle = null
+        // 先把"当前这一屏"记到它所属 Tab 的槽位里（切回来还在这里）。
+        rememberTabPosition()
+        currentScreen = when (index) {
+            1 -> subsTabScreen
+            2 -> Screen.WebDav
+            3 -> settingsTabScreen
+            else -> {
+                // 首页那一格也可能是分组详情：还原它要顺手把分组选上，
+                // 否则页面回来了但数据是空的（详情页靠 selectGroup 填数据）。
+                val target = homeTabScreen
+                if (target is Screen.GroupDetail) {
+                    viewModel.selectGroup(target.groupId)
+                    viewModel.prefetchGroupThumbnails(target.groupId)
+                }
+                target
+            }
+        }
+    }
+
+    // 顶栏标题（Miuix 的 TopAppBar 接收 String，这里先算好）。
+    val screenTitle: String = when (currentScreen) {
                             is Screen.Home -> stringResource(R.string.title_home)
                             is Screen.GroupDetail -> selectedGroup?.name
                                 ?: stringResource(R.string.title_group_detail)
@@ -286,25 +349,18 @@ fun WallpaperSwitcherApp(
                             is Screen.OnlineSources ->
                                 stringResource(R.string.settings_online_sources)
                         }
-                    Crossfade(
-                        targetState = titleText,
-                        // 进出分组时标题不做交叉淡入淡出（用户要求"进分组不要动画"）：
-                        // 否则会出现"正文已是分组页、标题还是首页"的一帧。
-                        animationSpec = if (currentScreen is Screen.GroupDetail) {
-                            snap()
-                        } else {
-                            HiMotion.standard(HiMotion.ShortMs)
-                        },
-                        label = "hiTopBarTitle",
-                    ) { text ->
-                        Text(
-                            text = text,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 24.sp,
-                            modifier = Modifier.padding(start = 4.dp)
-                        )
-                    }
-                },
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            // HyperOS/Miuix 风格：左对齐大标题、透明底，内容从标题下方滚过。
+            // Miuix 顶栏：MIUI/HyperOS 那种左对齐大标题、透明底。
+            // 紧凑标题栏（自绘，见 HiCompactTopBar）：Miuix TopAppBar 会为折叠大标题
+            // 常驻预留 48dp，首页顶部因此空出一大块。
+            com.wallpaperswitcher.ui.theme.HiCompactTopBar(
+                title = screenTitle,
+                // 顶层 Tab 没有返回键；子页有。标题的起始偏移按它做过渡。
+                hasBack = !currentScreen.isTopLevelTab(),
                 navigationIcon = {
                     // 只有真正的子页面才显示返回箭头；「订阅」「设置」是底栏的
                     // 顶层标签，返回箭头会让它们看起来像详情页。
@@ -387,7 +443,7 @@ fun WallpaperSwitcherApp(
                         is Screen.SubscriptionArticles -> {
                             // 登录 / 编辑 属于「这个源」而不是列表，放进顶栏后
                             // 列表页不再需要它们占一整行。
-                            val thisSource = viewModel.rssSources.value
+                            val thisSource = rssSources
                                 .firstOrNull { it.id == screen.sourceId }
                             // 阅读的 `menu_login` 只在源配了 loginUrl 时可见：
                             // 没配登录的源点了只会打开源首页，是纯粹的误导。
@@ -511,59 +567,45 @@ fun WallpaperSwitcherApp(
                         else -> Unit
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    titleContentColor = MaterialTheme.colorScheme.onSurface,
-                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface
-                )
+
             )
         },
         bottomBar = {
             // 悬浮胶囊底栏（对应 Miuix 的 NavigationBar）。
-            val onSubscriptions = currentScreen is Screen.Subscriptions ||
-                currentScreen is Screen.SubscriptionArticles ||
-                currentScreen is Screen.RssLogin ||
-                currentScreen is Screen.RssSourceEdit
-            val tabIndex = when {
-                currentScreen.isSettingsPage() -> 3
-                currentScreen is Screen.WebDav -> 2
-                onSubscriptions -> 1
-                else -> 0
-            }
-            com.wallpaperswitcher.ui.theme.HiNavigationBar(
-                items = listOf(
+            // items 必须 memo：不 remember 的话每次重组都新建 4 个 HiNavItem，
+            // Miuix NavigationBar 会把列表判为"变了"而重建节点（掉帧来源之一）。
+            val navHome = stringResource(R.string.nav_home)
+            val navSubs = stringResource(R.string.nav_subscriptions)
+            val navDav = stringResource(R.string.nav_webdav)
+            val navSet = stringResource(R.string.nav_settings)
+            val navItems = androidx.compose.runtime.remember(navHome, navSubs, navDav, navSet) {
+                listOf(
                     com.wallpaperswitcher.ui.theme.HiNavItem(
-                        label = stringResource(R.string.nav_home),
+                        label = navHome,
                         icon = Icons.Outlined.Home,
                         selectedIcon = Icons.Filled.Home,
                     ),
                     com.wallpaperswitcher.ui.theme.HiNavItem(
-                        label = stringResource(R.string.nav_subscriptions),
+                        label = navSubs,
                         icon = Icons.Outlined.MenuBook,
                         selectedIcon = Icons.Filled.MenuBook,
                     ),
                     com.wallpaperswitcher.ui.theme.HiNavItem(
-                        label = stringResource(R.string.nav_webdav),
+                        label = navDav,
                         icon = Icons.Outlined.Cloud,
                         selectedIcon = Icons.Filled.Cloud,
                     ),
                     com.wallpaperswitcher.ui.theme.HiNavItem(
-                        label = stringResource(R.string.nav_settings),
+                        label = navSet,
                         icon = Icons.Outlined.Settings,
                         selectedIcon = Icons.Filled.Settings,
                     ),
-                ),
-                selectedIndex = tabIndex,
-                onSelect = { index ->
-                    // Leaving a sub-screen also closes its browser overlay.
-                    rssArticle = null
-                    currentScreen = when (index) {
-                        1 -> Screen.Subscriptions
-                        2 -> Screen.WebDav
-                        3 -> Screen.Settings
-                        else -> Screen.Home
-                    }
-                },
+                )
+            }
+            com.wallpaperswitcher.ui.theme.HiNavigationBar(
+                items = navItems,
+                selectedIndex = currentTabIndex,
+                onSelect = selectTab,
             )
         }
     ) { padding ->
@@ -615,24 +657,48 @@ fun WallpaperSwitcherApp(
         var lastTab by remember { mutableStateOf<Screen>(Screen.Home) }
         if (currentScreen.isTopLevelTab()) lastTab = currentScreen
         val subScreenShown = !currentScreen.isTopLevelTab()
-        // 从子页面返回 Tab 时不再播 Tab 槽位的"进场缩放"：那一下会让底下的页面
-        // （含缩略图）整体缩一下再回到原位，观感上就是"回闪一下"。
-        val isTabNow = currentScreen.isTopLevelTab()
-        var wasTabBefore by remember { mutableStateOf(true) }
-        val returningFromSubPage = isTabNow && !wasTabBefore
-        LaunchedEffect(currentScreen) { wasTabBefore = isTabNow }
-        Box(modifier = Modifier.padding(padding)) {
+        // 内层列表的滚动通过 nestedScroll 冒泡给顶栏，触发折叠/展开。
+        Box(
+            modifier = Modifier
+                .padding(padding)
+                // 左右滑动切主页面：只在**主页面**（底栏四个 Tab）时生效；
+                // 子页面里滑动不抢手势（返回靠返回键）。横向滑动超过 44dp 即切换。
+                // detectHorizontalDragGestures 会尊重子控件已消费的手势，
+                // 所以网格/查看器里的横向滚动不会被误判成切页。
+                .pointerInput(currentScreen) {
+                    if (!currentScreen.isTopLevelTab()) return@pointerInput
+                    val thresholdPx = 44.dp.toPx()
+                    var drag = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { drag = 0f },
+                        onHorizontalDrag = { _, amount -> drag += amount },
+                        onDragEnd = {
+                            when {
+                                drag > thresholdPx ->
+                                    selectTab((currentTabIndex - 1).coerceAtLeast(0))
+                                drag < -thresholdPx ->
+                                    selectTab((currentTabIndex + 1).coerceAtMost(3))
+                            }
+                        },
+                    )
+                },
+        ) {
             // 顶层 Tab 常驻组合：切 Tab 只切可见性，不再"销毁旧页 + 从零重建新页"。
             // 之前每次切换都要重跑页面骨架、LazyColumn 首屏与 Flow 冷启动，
             // 真机首帧 150–700ms；常驻后这些成本只在首次进入付一次。
             // 本轮先接 Home 与 Settings，其余 Tab 仍走下面的 AnimatedContent。
+            // 首页当前是否真的显示在最前面（被分组页/文章页盖住时也算"不在前"）。
+            // 传给 HomeScreen 关掉它的两个后台轮询，见 HomeScreen 的 active 参数。
+            // Tab 是常驻组合的（切走再回来**保留原界面与滚动位置**，用户要的就是这个）。
+            // active 只用来决定"要不要画"和"要不要跑后台轮询"。
+            val homeShown = currentScreen is Screen.Home ||
+                (subScreenShown && lastTab is Screen.Home)
             TabSlot(
-                settleIn = !returningFromSubPage,
-                active = currentScreen is Screen.Home ||
-                    (subScreenShown && lastTab is Screen.Home)
+                active = homeShown
             ) {
                 HomeScreen(
                     viewModel = viewModel,
+                    active = homeShown,
                     onGroupClick = { groupId ->
                         // 先把首屏缩略图丢给 Coil，再导航：分组详情第一帧就不用等解码。
                         viewModel.prefetchGroupThumbnails(groupId)
@@ -648,7 +714,6 @@ fun WallpaperSwitcherApp(
                 )
             }
             TabSlot(
-                settleIn = !returningFromSubPage,
                 active = currentScreen is Screen.Settings ||
                     (subScreenShown && lastTab is Screen.Settings)
             ) {
@@ -659,15 +724,16 @@ fun WallpaperSwitcherApp(
                     scrollState = settingsScrollState,
                 )
             }
+            // 网盘页：active 传下去，让"预热各源根目录"只在页面真的被打开时才发
+            // （以前它在组合时无条件触发，冷启动第一秒就开始连不可达的 SMB/WebDAV 源）。
+            val webDavShown = currentScreen is Screen.WebDav ||
+                (subScreenShown && lastTab is Screen.WebDav)
             TabSlot(
-                settleIn = !returningFromSubPage,
-                active = currentScreen is Screen.WebDav ||
-                    (subScreenShown && lastTab is Screen.WebDav)
+                active = webDavShown
             ) {
-                WebDavScreen(viewModel = viewModel)
+                WebDavScreen(viewModel = viewModel, active = webDavShown)
             }
             TabSlot(
-                settleIn = !returningFromSubPage,
                 active = currentScreen is Screen.Subscriptions ||
                     (subScreenShown && lastTab is Screen.Subscriptions)
             ) {
@@ -707,31 +773,73 @@ fun WallpaperSwitcherApp(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(2f)
+                    // 顶层 Tab 时整层**不画**。
+                    //
+                    // 为什么需要：切到 Tab 的那一帧，下面四个常驻槽会立刻开始画，而
+                    // 这一层（zIndex 2f，压在它们上面）里 AnimatedContent 的旧内容可能
+                    // 还要走完出场/尺寸过渡 —— 真机上就是用户报的
+                    // "订阅点进源里，切到 webdav，瞬间两个界面都会出现"。
+                    // 用 draw 门控而不是 if(...) 包住：子页面之间的过渡动画仍然保留。
+                    .drawWithContent {
+                        if (!currentScreen.isTopLevelTab()) drawContent()
+                    }
                     .then(
-                        if (currentScreen.isTopLevelTab()) Modifier
-                        else Modifier.background(MaterialTheme.colorScheme.background)
+                        if (currentScreen.isTopLevelTab()) {
+                            Modifier
+                        } else {
+                            // 子页面（最近/存储/设置子页…）盖在常驻 Tab 之上：
+                            // 底色之外还要吃掉空白处的点击，理由同分组页那一层。
+                            Modifier
+                                .background(MaterialTheme.colorScheme.background)
+                                .pointerInput(Unit) { detectTapGestures { } }
+                        }
                     ),
                 transitionSpec = {
-                    val fadeSpec = HiMotion.enter<Float>(HiMotion.MediumMs)
-                    val riseSpec = HiMotion.enter<IntOffset>(HiMotion.MediumMs)
+                    // HyperOS 风（用户选定）：新页从右侧 1/10 屏宽滑入 + 淡入，
+                    // 旧页向左 1/20 屏宽微移 + 淡出；返回时方向相反。
+                    // 用时：进场 280ms（强调减速），退场 150ms（强调加速）——退场更快，
+                    // 两页同时在场的时间短，不会看到"半页新 + 半页旧"。
+                    val enterFade = HiMotion.enter<Float>(HiMotion.PageMs)
+                    val enterSlide = HiMotion.enter<IntOffset>(HiMotion.PageMs)
+                    val exitFade = HiMotion.exit<Float>(HiMotion.ShortMs)
+                    val exitSlide = HiMotion.exit<IntOffset>(HiMotion.ShortMs)
+                    // 返回用的退场参数：比进入时更长（200ms），配合更大的位移，
+                    // 否则 150ms + 5% 屏宽的"退场"看起来就像没有动画。
+                    val backExitFade = HiMotion.exit<Float>(250)
+                    val backExitSlide = HiMotion.exit<IntOffset>(250)
                     val forward = screenDepth(targetState) > screenDepth(initialState)
                     val backward = screenDepth(targetState) < screenDepth(initialState)
-                    val enter = when {
+                    val pair: Pair<EnterTransition, ExitTransition> = when {
                         // 分组页：**直接替换**（用户要求：点分组进入不要动画）。
-                        // 它的媒体行是异步查的，滑动期间会看到"旧页 + 新页页头"混在一起。
+                        // 它的媒体行是异步查的，动画期间会看到"旧页 + 新页页头"混在一起。
                         targetState is Screen.GroupDetail ||
-                            initialState is Screen.GroupDetail -> EnterTransition.None
-                        // 其它子页面：淡入 + 轻微上浮。
-                        // 淡入 + 轻微上浮（M3 fade-through 的轻量版）：不改变页面几何，
-                        // 不会像横向滑动那样在过程中只露出半页/半张缩略图。
-                        forward -> fadeIn(fadeSpec) + slideInVertically(riseSpec) { it / 48 }
-                        // 返回：直接替换。淡入过程中会透出底下的 Tab 页（含图片），就是"回闪"。
-                        backward -> EnterTransition.None
+                            initialState is Screen.GroupDetail ->
+                            EnterTransition.None to ExitTransition.None
+                        // 订阅源文章列表（含图片 API 源）：**直接替换**（用户要求）。
+                        // 进入时会立刻挂上一次后台刷新，动画期间新旧两页叠着，
+                        // 图片一边加载一边滑入，观感是"抖一下"。
+                        targetState is Screen.SubscriptionArticles ||
+                            initialState is Screen.SubscriptionArticles ->
+                            EnterTransition.None to ExitTransition.None
+                        forward -> (
+                            fadeIn(enterFade) + slideInHorizontally(enterSlide) { it / 10 }
+                            ) to (
+                            fadeOut(exitFade) + slideOutHorizontally(exitSlide) { -it / 20 }
+                            )
+                        // 返回：新页从左滑入 1/4 屏宽 + 淡入；旧页右移 1/8 + 淡出 200ms。
+                        // 位移比进入（1/10）更大，是因为返回时用户刚离开这一页，
+                        // 幅度够大才有"往回退一层"的感觉。
+                        backward -> (
+                            fadeIn(enterFade) + slideInHorizontally(enterSlide) { -it / 3 }
+                            ) to (
+                            fadeOut(backExitFade) +
+                                slideOutHorizontally(backExitSlide) { it / 4 }
+                            )
                         // 顶层标签之间：不过渡动画。
-                        else -> EnterTransition.None
+                        else -> EnterTransition.None to ExitTransition.None
                     }
                     // 尺寸一律 snap：默认 SizeTransform 会把新页从旧尺寸"长"过去。
-                    enter togetherWith ExitTransition.None using
+                    (pair.first togetherWith pair.second) using
                         SizeTransform(clip = false) { _, _ -> snap() }
                 },
                 label = "hiScreen",
@@ -819,6 +927,11 @@ fun WallpaperSwitcherApp(
                             .fillMaxSize()
                             .zIndex(3f)
                             .background(MaterialTheme.colorScheme.background)
+                            // 分组页盖在四个常驻 Tab 之上，点空白处必须由它自己吃掉：
+                            // 之前下层首页还在"激活"状态（它还画着，见 TabSlot），
+                            // 空白的 tap 会穿过去点到首页的分组卡片（用户报的
+                            // "分组界面点击空白处会点到首页内容"）。
+                            .pointerInput(Unit) { detectTapGestures { } }
                     ) {
                         GroupDetailScreen(
                             viewModel = viewModel,
@@ -839,7 +952,7 @@ fun WallpaperSwitcherApp(
             // 关掉编辑器就原样回来 —— 所以返回是回到那篇文章，不是回列表。
             val openArticle = rssArticle
             if (openArticle != null && articleEditorSourceId == null) {
-                val openSource = viewModel.rssSources.value
+                val openSource = rssSources
                     .firstOrNull { it.id == openArticle.sourceId }
                 // 覆盖层必须显式抬到 AnimatedContent(2f) 与分组页(3f) 之上：
                 // 之前没设 zIndex，结果文章页画在下面 → 点文章"没反应"。
@@ -940,6 +1053,10 @@ private fun OverlayEnter(zIndex: Float = 1f, content: @Composable () -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .zIndex(zIndex)
+            // 叠层必须自己吃掉"没人要的点击"：空���处点一下不该穿到下面那一层
+            // （否则文章页的空白处会点开底下的分组卡片）。子节点先拿到事件，
+            // 这里的 detectTapGestures 只兜住没被子节点消费的 tap。
+            .pointerInput(Unit) { detectTapGestures { } }
             .graphicsLayer {
                 this.alpha = alpha
                 translationY = size.height * 0.03f * lift
@@ -1095,31 +1212,28 @@ internal fun rssHasLogin(source: com.wallpaperswitcher.data.RssSource): Boolean 
  * 常驻的顶层 Tab 容器。
  *
  * 非激活时**不画**（`drawWithContent`）+ 摘掉语义树 + 吞掉输入，但仍然留在组合里，
- * 切回来不用重建页面；激活时做一次 150ms 的"轻微起浮"（只有 transform，没有 alpha），
- * 手感上不再是硬切，也不会因为图层 alpha 让无障碍读不到内容。
+ * 切回来不用重建页面。
  * 并在 `PointerEventPass.Initial` 阶段吞掉输入 —— 否则隐藏页会抢到下层的点击。
+ *
+ * 两处历史（都是用户反馈，已改）：
+ *  - 这里原来有一发"首次出现时缩放+上浮"的落定弹簧，只在**第一次**切到这个 Tab 时播，
+ *    之后切 Tab 就没有了 —— 就是用户说的"第一次切换底栏有动画、之后没有"。观感不统一，
+ *    已整体去掉：任何一次切 Tab 都直接到位，动效只由底栏那颗选中药丸负责。
+ *  - 四个 Tab 以前在启动首帧**同时**组合（Home / Settings / 订阅 / WebDAV，连同它们各自的
+ *    LaunchedEffect：订阅拉源、WebDAV 预热网盘……）。冷启动要一口气建四棵树，frame metrics
+ *    里首帧有 400ms 级长帧。现在改成"第一次被打开时才组合"：启动只建当前 Tab，之后仍然
+ *    常驻（切回来不重建）。
  */
 @Composable
 private fun TabSlot(
     active: Boolean,
-    /** 进入时是否播"缩放+上浮"的落定动画；从子页面返回时传 false。 */
-    settleIn: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    // 进场只用 transform（缩放 + 位移），不用 alpha：alpha 图层会让无障碍看不到内容。
-    val settle = remember { Animatable(0f) }
-    LaunchedEffect(active, settleIn) {
-        if (active) {
-            if (!settleIn) {
-                // 从子页面返回：直接到位，不播缩放/上浮（否则底下页面会整体缩一下）。
-                settle.snapTo(1f)
-                return@LaunchedEffect
-            }
-            settle.snapTo(0f)
-            // 弹簧而不是 tween：被打断（连点 Tab）时位置/缩放连续，不会"重头再来"。
-            settle.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 800f))
-        }
-    }
+    // 这个 Tab 是否已经被打开过。启动时只有当前 Tab 是 true —— 其余三页不进组合树。
+    var everActive by remember { mutableStateOf(active) }
+    // 在提交后（SideEffect）置位而不是在组合中写：组合期间写 state 会额外触发一轮重组。
+    // 代价是第一次打开某个 Tab 时晚一帧组合内容（约 16ms），肉眼看不到。
+    SideEffect { if (active) everActive = true }
     Box(
         modifier = Modifier
             // 激活页必须置顶：否则它会被排在后面的隐藏槽盖住，点击先被隐藏槽吞掉
@@ -1130,13 +1244,6 @@ private fun TabSlot(
             // 同时在 Initial 阶段吞掉输入。用 drawWithContent 而非图层 alpha，
             // 是为了让"激活页"仍然有完整的无障碍节点。
             .then(if (active) Modifier else Modifier.clearAndSetSemantics {})
-            .graphicsLayer {
-                val t = settle.value
-                val s = 0.985f + 0.015f * t
-                scaleX = s
-                scaleY = s
-                translationY = (1f - t) * 12f
-            }
             .drawWithContent { if (active) drawContent() }
             // 隐藏页不能吃触摸：在 Initial 阶段把手势全部消费掉。
             .pointerInput(active) {
@@ -1150,7 +1257,7 @@ private fun TabSlot(
                 }
             }
     ) {
-        content()
+        if (everActive) content()
     }
 }
 

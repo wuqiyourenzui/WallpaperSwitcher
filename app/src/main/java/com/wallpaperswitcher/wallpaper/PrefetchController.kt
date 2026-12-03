@@ -7,6 +7,8 @@ import com.wallpaperswitcher.data.SwitchMode
 import com.wallpaperswitcher.data.getBool
 import com.wallpaperswitcher.data.getLong
 import com.wallpaperswitcher.data.getString
+import com.wallpaperswitcher.data.setLong
+import com.wallpaperswitcher.data.setString
 import com.wallpaperswitcher.engine.GroupPick
 import com.wallpaperswitcher.engine.GroupRules
 import com.wallpaperswitcher.engine.MediaTypes
@@ -43,6 +45,15 @@ internal class PrefetchController(
         fun lastDisplayedId(): Long
         fun isFailed(mediaId: Long): Boolean
         fun engineDestroyed(): Boolean
+
+        /**
+         * 视频壁纸是否正在播放。
+         *
+         * 播放期间不要做"下一张"的全尺寸预解码：那是一次屏幕级位图解码，
+         * 和视频解码/渲染抢 CPU + GPU。重启后系统本来就忙（媒体扫描、启动器
+         * 加载），再叠一次全屏解码，视频会掉到个位数帧率（用户报告）。
+         */
+        fun isVideoPlaying(): Boolean = false
     }
 
     /**
@@ -60,6 +71,12 @@ internal class PrefetchController(
         groupId: Long = 0L,
     ) {
         if (!host.isVisible() || !host.isInteractive()) return
+        // 视频壁纸正在前台播放：预解码让路（见 Host.isVideoPlaying 的注释）。
+        // 熄屏 / 视频播完 / 切到图片壁纸时自然会补取，不会漏掉下一张。
+        if (host.isVideoPlaying()) {
+            AppLog.d(tag, "Prefetch deferred: video is playing")
+            return
+        }
         // Drop a cache entry that is the media now on screen: an early tap can
         // outrun the in-flight prefetch and decode the same image itself, and
         // the late store then parks the CURRENT image here. Keeping it would
@@ -136,7 +153,7 @@ internal class PrefetchController(
                 val favoriteWeight = PickOptions.favoriteWeight(dao)
                 val recentWindow = PickOptions.recentWindow(dao)
                 val recentIds = PickOptions.recentIds(db, HOME_SLOT, recentWindow)
-                val next = if (scopedGroupId > 0L) {
+                val picked = if (scopedGroupId > 0L) {
                     val lastId = try {
                         db.groupScheduleDao().get(scopedGroupId, HOME_SLOT)?.lastMediaId ?: 0L
                     } catch (_: Exception) {
@@ -177,7 +194,12 @@ internal class PrefetchController(
                         favoriteWeight = favoriteWeight,
                         recentIds = recentIds
                     )
-                } ?: return@launch
+                }
+                // 先把结论记下来（**在**任何 return 之前）：首页预览读的就是这一条。
+                // 以前预览自己再算一遍，SHUFFLE 的牌堆在引擎内存里、库里那份滞后
+                // 一条，于是"预览说 A、实际切到 B"。
+                recordNextPick(dao, picked)
+                val next = picked ?: return@launch
                 if (MediaTypes.isMotion(next.mediaType)) return@launch
                 if (next.id == host.lastDisplayedId() || host.isFailed(next.id)) return@launch
                 AppLog.d(
@@ -223,6 +245,42 @@ internal class PrefetchController(
                 cache.endStore()
             }
         }
+    }
+
+    /**
+     * 把「引擎认为的下一张」写进设置，供首页预览直接读取。
+     *
+     * 写 0 / 不清空都行：预览读到的 id 校验不过（媒体被删、分组停用、时段外）
+     * 会自己回退重算，所以这里只需要保证"最近一次结论"可见。
+     */
+    private suspend fun recordNextPick(
+        dao: com.wallpaperswitcher.data.SettingsDao,
+        pick: com.wallpaperswitcher.data.WallpaperImage?,
+    ) {
+        try {
+            dao.setLong(SettingsKeys.NEXT_HOME_ID, pick?.id ?: 0L)
+            dao.setLong(SettingsKeys.NEXT_HOME_AT, System.currentTimeMillis())
+            dao.setString(SettingsKeys.NEXT_HOME_SIG, groupSetSignature())
+            // 结论的"版本号"：这条是给当前这次 pick 之后的下一张算的。
+            val seq = try {
+                dao.getLong(SettingsKeys.PICK_SEQ)
+            } catch (_: Exception) {
+                0L
+            }
+            dao.setLong(SettingsKeys.NEXT_HOME_SEQ, seq)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** 当前启用分组（HOME 可用）的集合签名，见 [SettingsKeys.NEXT_HOME_SIG]。 */
+    private suspend fun groupSetSignature(): String = try {
+        db.wallpaperGroupDao().getEnabledGroupsSync()
+            .filter { WallpaperTarget.fromName(it.target).suitsSlot(WallpaperTarget.SLOT_HOME) }
+            .map { it.id }
+            .sorted()
+            .joinToString(",")
+    } catch (_: Exception) {
+        ""
     }
 
     private companion object {

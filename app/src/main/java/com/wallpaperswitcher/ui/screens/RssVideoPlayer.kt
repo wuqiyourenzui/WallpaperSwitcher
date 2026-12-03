@@ -1,5 +1,20 @@
 package com.wallpaperswitcher.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -13,6 +28,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.wallpaperswitcher.R
 import com.wallpaperswitcher.engine.RssHttp
 
 /**
@@ -55,6 +71,20 @@ fun RssVideoPlayer(
             .setDefaultRequestProperties(headers)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+            // 起播门槛调小：ExoPlayer 默认要攒够 2.5 秒的片子才开画（重缓冲后要 5 秒），
+            // 这类小站点/慢 CDN 上就是"点了视频先黑几秒"。500ms 起播，
+            // 卡了再补缓冲（宁可偶尔停顿，也不要一开始就干等）。
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        2_000,   // minBufferMs
+                        8_000,   // maxBufferMs
+                        500,     // bufferForPlaybackMs：攒够就能出第一帧
+                        800,     // bufferForPlaybackAfterRebufferMs
+                    )
+                    .setPrioritizeTimeOverSizeThresholds(true)
+                    .build()
+            )
             .build()
             .apply {
                 addListener(object : Player.Listener {
@@ -83,13 +113,57 @@ fun RssVideoPlayer(
     DisposableEffect(player) {
         onDispose { player.release() }
     }
+    // 全屏状态：true 时把同一个播放器实例放进全屏 Dialog（横屏 + 沉浸式）。
+    var fullscreen by remember { mutableStateOf(false) }
+    Box(modifier = modifier) {
+        if (!fullscreen) {
+            RssPlayerSurface(player, Modifier.fillMaxSize())
+        }
+        // 全屏按钮：**右上角**（右下角会压住播放器底部控制条）。
+        if (!fullscreen) {
+            TextButton(
+                onClick = { fullscreen = true },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(8.dp)),
+            ) {
+                Text(
+                    text = stringResource(R.string.video_fullscreen),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
+    }
+    if (fullscreen) {
+        com.wallpaperswitcher.ui.screens.VideoFullscreenOverlay(
+            onExit = { fullscreen = false },
+        ) {
+            RssPlayerSurface(player, Modifier.fillMaxSize())
+        }
+    }
+}
+
+/** PlayerView 的薄封装：全屏与内嵌两处都用它，保证控件设置一致。 */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun RssPlayerSurface(
+    player: androidx.media3.exoplayer.ExoPlayer,
+    modifier: Modifier = Modifier,
+) {
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            PlayerView(ctx).apply {
+            (android.view.LayoutInflater.from(ctx).inflate(
+                R.layout.view_player_texture,
+                android.widget.FrameLayout(ctx),
+                false,
+            ) as PlayerView).apply {
                 this.player = player
                 useController = true
             }
         },
+        onRelease = { view -> view.player = null },
     )
 }

@@ -273,11 +273,71 @@ object BitmapUtils {
         // ImageDecoder（API 28+）解码时已经按 EXIF 把图摆正了，这里不能再转一次；
         // BitmapFactory 路径则需要手动旋转。
         val exifRotation = if (usedImageDecoder) 0 else meta.rotationDegrees
-        val oriented = rotateByDegrees(decoded, uri, exifRotation)
-        return EngineImage(
-            oriented,
-            fillRotationFor(oriented, screenW, screenH, rotateMismatch, rotateClockwise)
+        val upright = rotateByDegrees(decoded, uri, exifRotation)
+        // 高质量降采样：解码器只做了一次"采样 + 双线性"，4K 源缩到屏幕尺寸时
+        // 边缘会发软（"大图看着糊"）。这里补一次**多步折半**降采样。
+        val fitted = downscaleToTarget(
+            upright, screenW, screenH, scaleMode, rotateMismatch, rotateClockwise,
         )
+        return EngineImage(
+            fitted,
+            fillRotationFor(fitted, screenW, screenH, rotateMismatch, rotateClockwise)
+        )
+    }
+
+    /**
+     * 多步降采样的**中间宽度序列**（纯算术，单测见 BitmapDownscaleTest）。
+     *
+     * 先按 2 的幂逐级折半，直到"再折半就会小于目标"，最后一步精确落到目标。
+     * 不能一步缩的原因：一次 3.7x 的双线性只看 2x2 邻域，等于把 3.7 个像素压成 1 个，
+     * 高频直接丢成噪点/锯齿；每步不超过 2x 才等价于做一次 4x4 的 box 平均。
+     *
+     * @return 依次要缩放到的宽度（最后一项 == [targetW]）；无需缩放时为空。
+     */
+    internal fun downscaleWidths(srcW: Int, targetW: Int): List<Int> {
+        if (srcW <= 0 || targetW <= 0 || targetW >= srcW) return emptyList()
+        val widths = ArrayList<Int>(4)
+        var w = srcW
+        while (w > targetW * 2) {
+            w /= 2
+            widths.add(w)
+        }
+        if (widths.lastOrNull() != targetW) widths.add(targetW)
+        return widths
+    }
+
+    /**
+     * 把解码结果缩到"屏幕真正能显示的大小"，用多步折半保证干净。
+     * 只处理缩小（放大交给 GPU 的 EASU/Anime4K）；比例 < 1.2 时直接返回。
+     */
+    private fun downscaleToTarget(
+        bitmap: Bitmap,
+        screenW: Int,
+        screenH: Int,
+        scaleMode: ScaleMode?,
+        rotateMismatch: Boolean,
+        rotateClockwise: Boolean,
+    ): Bitmap {
+        val target = displayTargetSize(
+            bitmap.width, bitmap.height, screenW, screenH, scaleMode,
+            wantsQuarterTurn(bitmap.width, bitmap.height, screenW, screenH, rotateMismatch),
+        ) ?: return bitmap
+        val widths = downscaleWidths(bitmap.width, target[0])
+        if (widths.isEmpty()) return bitmap
+        var current = bitmap
+        try {
+            for (w in widths) {
+                val h = (current.height.toLong() * w / current.width).toInt().coerceAtLeast(1)
+                if (w == current.width && h == current.height) continue
+                val next = Bitmap.createScaledBitmap(current, w, h, true)
+                if (next !== current) current.recycle()
+                current = next
+            }
+        } catch (t: Throwable) {
+            AppLog.w(TAG, "downscale failed (${t.javaClass.simpleName}); keeping decoded size")
+            return current
+        }
+        return current
     }
 
     /**

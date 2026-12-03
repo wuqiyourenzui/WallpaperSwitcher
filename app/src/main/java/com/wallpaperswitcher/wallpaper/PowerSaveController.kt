@@ -63,6 +63,8 @@ internal class PowerSaveController(
      * coalesced.
      */
     @Volatile private var floatingWindowChangedAtMs = 0L
+    /** 最近一次"悬浮按钮在桌面上显示"的时刻（见 [noteFloatingWindowShownOnDesktop]）。 */
+    @Volatile private var floatingWindowOnDesktopAtMs = 0L
 
     fun setVisibleInput(visible: Boolean) {
         visibleInput = visible
@@ -70,6 +72,17 @@ internal class PowerSaveController(
 
     fun noteFloatingWindowChanged() {
         floatingWindowChangedAtMs = SystemClock.elapsedRealtime()
+    }
+
+    /**
+     * 悬浮按钮**在桌面上显示**了（我们自己的 overlay 动过，且此刻确实在桌面）。
+     *
+     * 只有这种窗口变化之后紧接着到来的"壁纸被遮挡"才可能是 ROM 对**我们窗口**的
+     * 反应（250~400ms 的抖动）。点其他应用时按钮是**隐藏**，不会走到这里 ——
+     * 所以那种"遮挡"是真实的应用切换，必须立刻暂停（否则声音晚停 600ms）。
+     */
+    fun noteFloatingWindowShownOnDesktop() {
+        floatingWindowOnDesktopAtMs = SystemClock.elapsedRealtime()
     }
 
     /** The app came to the front: no exit grace; pause decode after the open animation. */
@@ -157,8 +170,11 @@ internal class PowerSaveController(
             // coalesced every "visibility"-only pause by
             // VISIBILITY_PAUSE_COALESCE_MS, which is exactly the reported
             // "切到其他应用，声音不能立刻停".
+            // 判据用"桌面侧的窗口变化"，**不是**任意窗口变化：离开桌面时按钮是
+            // 隐藏，那种变化之后到来的遮挡报告是真实的应用切换，不能再合并
+            //（合并 = 延迟 600ms → 用户听到"点其他应用声音没立刻停"）。
             val blipPossible = ScreenPowerPolicy.isVisibilityBlipOnly(reasons) &&
-                SystemClock.elapsedRealtime() - floatingWindowChangedAtMs <=
+                SystemClock.elapsedRealtime() - floatingWindowOnDesktopAtMs <=
                 BLIP_COALESCE_WINDOW_MS
             if (blipPossible) {
                 // A brief "covered" report caused by our own overlay is

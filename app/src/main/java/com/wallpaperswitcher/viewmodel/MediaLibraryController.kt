@@ -356,6 +356,10 @@ internal class MediaLibraryController(
                             if (!isActive) return
                             if (collected.size % 100 == 0) yield()
                             try {
+                                // 隐藏条目整支跳过（文件与目录都算）：用户报过"从文件夹
+                                // 添加"把 `.xxx.jpg` 这类隐藏文件也加进了分组。
+                                // 目录也要跳过，否则 `.thumbnails/` 里的缩略图会被扫进来。
+                                if (MediaTypes.isHiddenName(file.name)) continue
                                 if (file.isDirectory) {
                                     scanDir(file, depth + 1)
                                 } else if (file.isFile && isSupportedMedia(file.name ?: "")) {
@@ -383,10 +387,20 @@ internal class MediaLibraryController(
 
                     scanDir(docFile, 0)
                     if (collected.isNotEmpty() && isActive) {
+                        // 导入顺序跟随分组「排序」：列表是 addedAt DESC, id DESC，
+                        // 同批导入时间戳几乎相同 → 后插入的排前面（见 GroupRules.orderForImport）。
+                        val ordered = com.wallpaperswitcher.engine.GroupRules.orderForImport(
+                            try {
+                                groupDao.getGroupById(groupId)?.sortOrder
+                            } catch (_: Exception) {
+                                null
+                            },
+                            collected,
+                        )
                         db.withTransaction {
                             // 100 rows per INSERT stays under the 999
                             // bound-variable limit of older SQLite builds.
-                            collected.chunked(100).forEach { chunk ->
+                            ordered.chunked(100).forEach { chunk ->
                                 imageDao.insertAll(chunk)
                                 total += chunk.size
                             }

@@ -73,6 +73,15 @@ class MediaDedupeTest {
     }
 
     @Test
+    fun `a near duplicate at another size is kept`() {
+        // v1.2 起只有**完全相同**的 dHash 才算重复：0x1234 与 0x1235 差 1 bit、
+        // 面积不同（同图不同裁切/加水印的形态），旧逻辑会删小的那份。
+        val small = candidate(id = 1, width = 300, height = 200, hash = 0x1234L)
+        val large = candidate(id = 2, width = 1200, height = 800, hash = 0x1235L)
+        assertTrue(MediaDedupe.plan(listOf(small, large)).isEmpty())
+    }
+
+    @Test
     fun `an exact hash duplicate at the same size is removed`() {
         val a = candidate(id = 1, width = 800, height = 600, hash = 0x1234L)
         val b = candidate(id = 2, width = 800, height = 600, hash = 0x1234L)

@@ -2,6 +2,7 @@ package com.wallpaperswitcher.engine.legado
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.wallpaperswitcher.util.AppLog
 
 /**
  * 阅读's `source.putLoginInfo` / `source.getLoginInfo` and
@@ -32,7 +33,13 @@ internal object RssLoginStore {
             store.edit().remove(KEY_INFO + sourceId).apply()
         } else {
             // Credentials are Keystore-encrypted (see RssCrypto).
-            store.edit().putString(KEY_INFO + sourceId, RssCrypto.encrypt(json)).apply()
+            val enc = RssCrypto.encrypt(json)
+            if (enc == null) {
+                // 加密不可用：宁可不保存，也不落明文。
+                AppLog.e("RssLoginStore", "keystore unavailable, login info not saved")
+                return
+            }
+            store.edit().putString(KEY_INFO + sourceId, enc).apply()
         }
     }
 
@@ -45,7 +52,12 @@ internal object RssLoginStore {
         if (json.isNullOrBlank()) {
             store.edit().remove(KEY_HEADER + sourceId).apply()
         } else {
-            store.edit().putString(KEY_HEADER + sourceId, RssCrypto.encrypt(json)).apply()
+            val enc = RssCrypto.encrypt(json)
+            if (enc == null) {
+                AppLog.e("RssLoginStore", "keystore unavailable, login header not saved")
+                return
+            }
+            store.edit().putString(KEY_HEADER + sourceId, enc).apply()
         }
     }
 

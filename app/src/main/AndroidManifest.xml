@@ -27,6 +27,9 @@
     <!-- 在线壁纸源: only ever dials the endpoints the user configured. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- AudioManager：读取音量档位、注册播放回调（见 OtherMediaMonitor）。
+         独立音量不改写系统音量：壁纸响度由用户自己的闹钟音量决定。 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <application
         android:name=".WallpaperSwitcherApp"
@@ -54,7 +57,8 @@
             android:name=".ui.MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
-            android:theme="@style/Theme.WallpaperSwitcher">
+            android:theme="@style/Theme.WallpaperSwitcher"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -161,5 +165,19 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- 只读窗口包名的无障碍服务：让悬浮按钮在 UsageStats 查不到的工具
+             （Scene / HyperIsland / KernelSU）界面上也能正确隐藏。 -->
+        <service
+            android:name=".service.WallpaperA11yService"
+            android:exported="false"
+            android:label="@string/a11y_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+        </service>
     </application>
 </manifest>

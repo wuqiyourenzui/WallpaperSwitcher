@@ -44,6 +44,117 @@ object OriginalImageUrl {
         "x-oss-process", "image_process", "imageview", "imagemogr2",
     )
 
+    /**
+     * 文件名里的"尺寸词"：很多站点用 `xxx_thumb.jpg` / `xxx_small.jpg` /
+     * `xxx_large.jpg` 表示不同尺寸。命中这些词说明当前这张是**被缩过的**。
+     */
+    private val SIZE_WORDS = listOf(
+        "thumbnail", "thumb", "smaller", "small", "medium", "preview", "prev",
+        "large", "big", "xl", "hd",
+    )
+
+    /** 一条链里最多保留几个"猜测"（链尾的页面 URL 不算在内）。 */
+    private const val MAX_GUESSES = 3
+
+    /**
+     * 命中"被缩过"时依次尝试的后缀。
+     *
+     * 顺序是"**去掉尺寸后缀**优先"：绝大多数站点（Tumblr、WordPress、各类图床）
+     * 的原图就是**没有后缀**的那个名字；`_orig` / `_original` / `_large` 是
+     * 少数站点额外的"更大版本"。把最常见的那条放最前，能少付一次 404。
+     */
+    private val ORIGINAL_SUFFIXES = listOf("", "_orig", "_original", "_large")
+
+    /**
+     * Tumblr / 图床常见的纯数字尺寸后缀（`xxx_500.jpg` → `xxx.jpg` 通常就是原图）。
+     */
+    private val NUMERIC_SIZE_SUFFIX = Regex(
+        """[_-](250|320|400|500|540|640|1280)(?=\.[A-Za-z0-9]{2,5}$)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** Blogspot 的 `/s1600/`、`/s320-c/` 这类"路径中间"的尺寸段。 */
+    private val PATH_SIZE_SEGMENT = Regex("""/s\d{2,4}(?:-c)?/""", RegexOption.IGNORE_CASE)
+
+    /** 文件名（去掉扩展名）里是否带"尺寸词"，带则返回命中的那个词（小写）。 */
+    private fun sizeWordIn(path: String): String? {
+        val dot = path.lastIndexOf('.')
+        val name = if (dot > 0) path.substring(0, dot) else path
+        val lower = name.lowercase()
+        // 从长到短匹配，避免 "small" 先命中 "smaller"。
+        return SIZE_WORDS.firstOrNull { word ->
+            lower.endsWith("_$word") || lower.endsWith("-$word")
+        }
+    }
+
+    /**
+     * "抓最大那张"的**候选链**（按从大到小排列，最后一项一定是 [url] 本身）。
+     *
+     * 为什么是链而不是一个 URL：站点命名没有统一标准，`_orig` 有的站有、有的站没有。
+     * 调用方按顺序试，404 就换下一个，最后一定回到页面给的 URL —— 猜错不会丢图。
+     *
+     * 规则（全部是纯字符串变换）：
+     *  - 文件名带尺寸词（`_thumb` / `_small` / `_medium` / `_large` …）→
+     *    依次试 `_orig` / `_original` / `_large` / 去掉后缀；
+     *  - Tumblr 式纯数字后缀（`_500` / `_640` / `_1280`）→ 去掉后缀；
+     *  - Blogspot 式路径段（`/s320-c/`）→ `/s0/`；
+     *  - 再加上 [upgrade] 已经处理的 WordPress 尺寸后缀与 resize 查询参数。
+     */
+    fun candidates(url: String): List<String> {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty()) return listOf(url)
+        val upgraded = upgrade(trimmed)
+
+        val out = LinkedHashSet<String>()
+        val hashIndex = upgraded.indexOf('#')
+        val noFragment = if (hashIndex >= 0) upgraded.substring(0, hashIndex) else upgraded
+        val queryIndex = noFragment.indexOf('?')
+        val path = if (queryIndex >= 0) noFragment.substring(0, queryIndex) else noFragment
+
+        // 1) Blogspot 式路径尺寸段 → /s0/
+        if (PATH_SIZE_SEGMENT.containsMatchIn(path)) {
+            out += PATH_SIZE_SEGMENT.replace(path, "/s0/") +
+                if (queryIndex >= 0) noFragment.substring(queryIndex) else ""
+        }
+
+        val word = sizeWordIn(path)
+        when {
+            // 2) 文件名带尺寸词：按"大 → 小"试变体
+            word != null -> {
+                val dot = path.lastIndexOf('.')
+                val stem = if (dot > 0) path.substring(0, dot) else path
+                val ext = if (dot > 0) path.substring(dot) else ""
+                val tail = if (queryIndex >= 0) noFragment.substring(queryIndex) else ""
+                val base = stemWithoutSizeWord(stem, word)
+                for (suffix in ORIGINAL_SUFFIXES) {
+                    // 当前词本身就是 large 时，不必再试 _large
+                    if (suffix == "_large" && word == "large") continue
+                    out += base + suffix + ext + tail
+                }
+            }
+            // 3) 纯数字尺寸后缀
+            NUMERIC_SIZE_SUFFIX.containsMatchIn(path) -> {
+                out += NUMERIC_SIZE_SUFFIX.replace(path, "") +
+                    if (queryIndex >= 0) noFragment.substring(queryIndex) else ""
+            }
+        }
+
+        // 4) upgrade() 的结果与页面原始 URL 兜底
+        out += upgraded
+        out += trimmed
+        // **链尾必须是页面给的 URL**（猜错不能丢图）。所以先给"猜测"限个数量，
+        // 再把兜底项接在最前面 —— 之前这里直接 take(4)，把兜底项裁掉了（测试抓到）。
+        val guesses = out.toList().filter { it != trimmed }.take(MAX_GUESSES)
+        return (guesses + trimmed).distinct()
+    }
+
+    /** [stem] 去掉结尾 `_word` / `-word` 之后的词干；去不掉就返回 [stem]。 */
+    private fun stemWithoutSizeWord(stem: String, word: String): String = when {
+        stem.endsWith("_$word") -> stem.dropLast(word.length + 1)
+        stem.endsWith("-$word") -> stem.dropLast(word.length + 1)
+        else -> stem
+    }
+
     /** The original-image URL for [url], or [url] itself when nothing matches. */
     fun upgrade(url: String): String {
         val trimmed = url.trim()

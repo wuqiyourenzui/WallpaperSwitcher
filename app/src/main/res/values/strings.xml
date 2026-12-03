@@ -22,7 +22,7 @@
     <!-- 语言切换（界面文案渐次抽取到资源，未抽取的仍是中文） -->
     <string name="nav_home">首页</string>
     <string name="nav_webdav">WebDAV</string>
-    <string name="webdav_tip">点来源进入目录浏览：点图片/视频可查看，勾选后可批量下载，下载完可一键设为壁纸或动态壁纸。</string>
+    <string name="webdav_tip">点来源进目录：可预览、勾选后批量下载，下载完可一键设为壁纸。</string>
     <string name="nav_settings">设置</string>
     <string name="title_home">壁纸切换</string>
     <string name="title_settings">设置</string>
@@ -45,6 +45,14 @@
     <string name="button_color_white">白色</string>
     <string name="button_color_black">黑色</string>
     <string name="settings_switch_mode">切换模式</string>
+
+
+
+
+    <string name="settings_recent_no_repeat_off">关闭</string>
+    <string name="settings_recent_no_repeat_value">最近 %1$d 张</string>
+    <string name="settings_recent_no_repeat_hint">随机模式下避开刚显示过的图；只影响「随机」，洗牌与顺序本来就天然去重</string>
+    <string name="settings_recent_no_repeat">最近 N 张不重复</string>
     <string name="switch_mode_random">随机</string>
     <string name="switch_mode_sequential">顺序</string>
     <string name="switch_mode_shuffle">洗牌</string>
@@ -80,6 +88,13 @@
     <string name="settings_usage_access_hint">点此授权「使用情况访问」，否则悬钮只在权限可用时显示</string>
     <string name="settings_video_sound">视频壁纸播放声音</string>
     <string name="settings_video_sound_hint">桌面可见时播放声音，其余场景静音</string>
+    <string name="settings_video_sound_volume">壁纸音量</string>
+    <string name="settings_video_sound_volume_hint">0–100%：乘在系统媒体音量上，最大等于系统音量</string>
+    <string name="settings_video_sound_independent">独立音量</string>
+    <string name="settings_video_sound_independent_hint">改用闹钟音量轨：媒体音量键和其它 App 的媒体音量都不再影响壁纸；响度上限 = 系统「闹钟音量」；接耳机时优先出声到耳机</string>
+    <string name="settings_video_sound_alarm_volume">当前闹钟音量 %1$d/%2$d</string>
+    <string name="settings_video_sound_alarm_open">去系统设置调闹钟音量</string>
+    <string name="settings_video_sound_alarm_restore">上一版可能把闹钟音量抬到最大 · 恢复到 %1$d</string>
     <string name="settings_lock_timer">锁屏定时切换</string>
     <string name="settings_lock_timer_hint">按下方间隔单独更换锁屏壁纸（只切换图片；关闭后锁屏跟随动态壁纸，可播放视频）</string>
     <string name="settings_lock_interval">锁屏切换间隔</string>
@@ -89,6 +104,12 @@
     <string name="settings_button_alpha">透明度</string>
     <string name="settings_button_alpha_hint" formatted="false">数值越低按钮越透明（默认 10%）</string>
     <string name="settings_button_color">按钮颜色</string>
+    <string name="settings_button_size">按钮大小</string>
+    <string name="settings_button_size_hint">拖动调节，松手立即生效（默认 48dp）</string>
+    <string name="settings_button_gesture">手势</string>
+    <string name="settings_button_gesture_hint">单击切下一张 · 快速双击退回上一张</string>
+    <string name="floating_previous_ok">已退回上一张</string>
+    <string name="floating_previous_none">还没有可退回的上一张</string>
     <string name="button_color_custom">自定义</string>
     <string name="settings_button_text">按钮文字</string>
     <string name="settings_button_text_custom">自定义文字</string>
@@ -103,6 +124,9 @@
     <string name="settings_theme_color">主题颜色</string>
     <string name="theme_color_system">跟随系统</string>
     <string name="settings_section_logs">运行日志</string>
+    <string name="settings_section_wallpaper">壁纸与切换</string>
+    <string name="settings_section_media">媒体与存储</string>
+    <string name="settings_section_app">应用与外观</string>
     <string name="settings_export_logs">导出运行日志</string>
     <string name="settings_export_logs_hint">含设备信息、设置与运行日志，便于开发者排查问题</string>
     <string name="action_exporting">导出中…</string>
@@ -118,11 +142,15 @@
     <string name="settings_section_power">电量消耗</string>
     <string name="settings_power_hint">使用协程调度，电量消耗极低。</string>
     <string name="settings_section_about">关于</string>
-    <string name="about_version">壁纸切换 v1.1</string>
+    <string name="about_version">壁纸切换 %1$s</string>
     <string name="about_desc">轻量级壁纸自动切换工具，支持分组管理和多种切换模式。</string>
     <string name="settings_auto_scan_interval">自动扫描间隔</string>
     <string name="settings_auto_scan_interval_hint">最短约 15 分钟，实际由系统调度</string>
     <string name="action_cancel">取消</string>
+    <string name="online_archive_need_password">压缩包已加密，添加里面的图片需要密码</string>
+    <string name="online_archive_wrong_password">密码不正确，请重新输入</string>
+    <string name="online_archive_verifying">校验中…</string>
+    <string name="online_archive_password_label">压缩包密码</string>
     <string name="action_ok">确定</string>
     <string name="interval_custom">自定义时间</string>
     <string name="interval_seconds_label">秒数</string>
@@ -163,6 +191,8 @@
     <string name="home_status_lock">锁屏运行中</string>
     <string name="home_status_stopped">已停止</string>
     <string name="action_switch_now">立即切换壁纸</string>
+    <string name="a11y_service_label">壁纸切换 · 前台识别</string>
+    <string name="a11y_service_desc">只读取"当前是哪个应用在前台"（不读取屏幕内容），用来让悬浮按钮在桌面显示、在其它应用里收起。用于 Scene、HyperIsland、KernelSU 等系统级工具。</string>
     <string name="group_no_media">暂无媒体，点击添加</string>
     <string name="action_delete">删除</string>
     <string name="action_enable">启用</string>
@@ -177,7 +207,7 @@
         <item quantity="other">确认删除选中的 %1$d 个分组吗？分组里的媒体记录会一起移除（手机里的照片/视频文件不会被删除）。</item>
     </plurals>
     <string name="empty_groups_title">还没有壁纸分组</string>
-    <string name="empty_groups_hint">点击「新建分组」开始添加壁纸</string>
+    <string name="empty_groups_hint">分组是壁纸的容器：可以放本地文件夹，也可以从订阅源、网盘下载进来</string>
     <string name="dialog_new_group_title">新建壁纸分组</string>
     <string name="label_group_name">分组名称</string>
     <string name="new_group_note">分组内可混合添加图片和视频</string>
@@ -207,7 +237,7 @@
     <string name="cd_more">更多</string>
     <string name="menu_set_as_wallpaper">设为壁纸</string>
     <string name="empty_images_title">还没有壁纸</string>
-    <string name="empty_images_hint">点击「添加壁纸」开始</string>
+    <string name="empty_images_hint">可以选本地图片/视频、整个文件夹，或从订阅源与网盘下载</string>
     <string name="dialog_add_wallpaper_title">添加壁纸</string>
     <string name="action_pick_single">选择单张图片/视频</string>
     <string name="action_pick_multiple">选择多张图片/视频</string>
@@ -227,6 +257,13 @@
     <string name="sort_media_first">媒体多优先</string>
     <string name="sort_name">名称排序</string>
     <string name="sort_time">时间排序</string>
+    <string name="sort_desc">倒序</string>
+    <string name="sort_asc">正序</string>
+    <string name="sort_by_size">大小</string>
+    <string name="sort_by_name">名称</string>
+    <string name="sort_default">默认顺序</string>
+    <string name="sort_by_time">时间</string>
+    <string name="sort_by_created">创建时间</string>
     <string name="state_scanning_folders">正在扫描文件夹...</string>
     <string name="folder_empty_scan">未扫描到包含图片或视频的文件夹</string>
     <string name="folder_empty_filter">没有匹配的文件夹</string>
@@ -376,6 +413,16 @@
     <string name="group_days_weekdays">工作日</string>
     <!-- 分组素材类型 -->
     <string name="group_media_label">素材</string>
+
+
+
+
+    <string name="group_sort_label">排序</string>
+    <string name="group_sort_newest">时间倒序（新→旧）</string>
+    <string name="group_sort_oldest">时间顺序（旧→新）</string>
+    <string name="group_sort_video_first">视频在前</string>
+    <string name="group_sort_image_first">图片在前</string>
+    <string name="group_sort_hint">只改变这个分组里的排列；「顺序」模式按时间方向取图</string>
     <string name="group_media_both">图片和视频</string>
     <string name="group_media_image">仅图片</string>
     <string name="group_media_video">仅视频</string>
@@ -392,6 +439,9 @@
     <string name="settings_video_play_to_end_repeats">播放次数</string>
     <string name="settings_video_play_to_end_repeats_hint">视频播完几次后切换（与定时切换无关）；手动/解锁切换照常立即生效</string>
     <string name="settings_video_play_to_end_repeats_value">%1$d 次</string>
+
+    <string name="settings_video_play_to_end_only_video">只切换视频</string>
+    <string name="settings_video_play_to_end_only_video_hint">开启后播完只换视频/GIF，不会切到图片；没有别的动图时继续放当前这段</string>
     <string name="settings_video_play_to_end_repeats_input">播放次数（正整数）</string>
     <string name="settings_video_loop">视频循环播放</string>
     <string name="settings_video_loop_hint">循环播放视频壁纸；关闭后视频只播一遍，停在最后一帧</string>
@@ -414,7 +464,8 @@
     <!-- 阅读订阅源 (Legado 兼容) -->
     <string name="title_subscriptions">订阅</string>
     <string name="nav_subscriptions">订阅</string>
-    <string name="rss_empty">还没有订阅源，点右下角添加，或导入阅读(Legado)的订阅源</string>
+    <string name="rss_empty">还没有订阅源</string>
+    <string name="rss_empty_hint">加一个 RSS / 网页源，就能把它里面的图片和视频收进分组</string>
     <string name="rss_add">添加订阅源</string>
     <string name="rss_import_legado">导入阅读(Legado)订阅源</string>
     <string name="rss_delete_title">删除订阅源</string>
@@ -434,10 +485,10 @@
     <string name="rss_edit_all_fields_hint">与阅读源 JSON 一一对应：留空即从源里删除该字段，改完点保存生效。</string>
     <string name="rss_edit_field_key">字段名</string>
     <string name="rss_edit_add_field">添加字段</string>
-    <string name="settings_rss_download_dir">订阅图片下载目录</string>
+    <string name="settings_rss_download_dir">下载目录（订阅 + 网盘）</string>
     <string name="settings_rss_download_dir_default">应用私有目录（默认，不占相册）</string>
     <string name="settings_rss_download_dir_reset">恢复默认目录</string>
-    <string name="settings_rss_download_dir_saved">已切换下载目录，新导入的图片会保存到该文件夹</string>
+    <string name="settings_rss_download_dir_saved">已切换下载目录，订阅与网盘的新文件都会保存到这里</string>
     <string name="settings_rss_download_dir_reset_done">已恢复为应用私有目录</string>
     <string name="rss_article">文章</string>
     <string name="rss_open_in_browser">用浏览器打开</string>
@@ -663,11 +714,17 @@
     <string name="rss_use_this_video">用这个视频</string>
     <!-- 网盘来源（WebDAV / OpenList） -->
     <string name="online_netdisk_section">网盘来源</string>
+    <string name="online_netdisk_group_display">显示</string>
+    <string name="online_netdisk_group_account">账号</string>
+    <string name="online_netdisk_group_connection">连接</string>
     <string name="online_netdisk_add">添加网盘（WebDAV）</string>
     <string name="online_netdisk_none">还没有添加网盘来源</string>
+    <string name="online_netdisk_empty_hint">填一个 WebDAV 地址（NAS、坚果云这类都行），就能直接把文件拿来当壁纸</string>
     <string name="online_netdisk_edit_title">编辑网盘来源</string>
     <string name="online_netdisk_name">名称（可留空）</string>
-    <string name="online_netdisk_url_webdav">地址，如 http://192.168.1.10:5244/dav</string>
+    <string name="online_netdisk_url_webdav">地址，如 http:\/\/192.168.1.10:5244\/dav 或 smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_url_hint">http:\/\/192.168.1.10:5244\/dav 或 smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_address">地址</string>
     <string name="online_netdisk_path">目录，如 /壁纸</string>
     <string name="online_netdisk_user">用户名</string>
     <string name="online_netdisk_password">密码（留空=不修改）</string>
@@ -680,7 +737,11 @@
     <plurals name="online_netdisk_test_ok">
         <item quantity="other">连接成功：%1$d 个可用媒体</item>
     </plurals>
-    <string name="online_netdisk_browse_hint">点开浏览网盘内容，挑一张图/一个视频当壁纸</string>
+    <string name="online_netdisk_browse_hint">浏览目录，挑一张图或一个视频当壁纸</string>
+    <string name="online_netdisk_delete_confirm">只删除来源配置，已下载到分组的壁纸不受影响。</string>
+    <string name="online_netdisk_delete_title">删除这个来源？</string>
+    <string name="online_netdisk_save_failed">保存失败，请重试</string>
+    <string name="online_netdisk_invalid_url">地址格式不对：WebDAV 用 http(s):\/\/，SMB 用 smb:\/\/主机\/共享名</string>
     <string name="online_browse_loading">正在读取目录…</string>
     <string name="online_browse_empty">这个目录里没有可用的图片或视频</string>
     <string name="online_browse_error">读取失败：%1$s</string>
@@ -698,7 +759,7 @@
     <string name="online_viewer_downloading">正在下载，准备设为壁纸…</string>
     <string name="online_viewer_buffering">缓冲中…</string>
     <string name="online_viewer_play_failed">播放失败：%1$s</string>
-    <string name="online_browse_search">搜索本目录…</string>
+    <string name="online_browse_search">搜索本目录及子目录…</string>
     <string name="online_browse_load_more">加载更多（还有 %1$d 项）</string>
     <string name="online_browse_no_match">当前目录没有匹配「%1$s」的内容</string>
     <string name="online_browse_search_deep">在子目录中搜索</string>
@@ -717,11 +778,53 @@
     <string name="online_group_create">新建分组…</string>
     <string name="online_group_name">分组名称</string>
     <string name="online_group_progress">%1$s / %2$s（%3$d%%）</string>
-    <string name="settings_webdav_download_dir">网盘下载位置</string>
-    <string name="settings_webdav_download_dir_default">应用私有目录（默认）</string>
-    <string name="settings_webdav_download_dir_reset">恢复默认目录</string>
+    <string name="settings_current_dir">当前目录</string>
     <string name="online_viewer_add_to_group_count">添加到分组（%1$d）</string>
     <string name="online_browse_added_count">已添加 %1$d 项</string>
     <string name="online_browse_added_partial">已添加 %1$d 项，%2$d 项失败</string>
+    <string name="video_fullscreen">全屏</string>
+    <string name="video_exit_fullscreen">退出全屏</string>
+    <string name="rss_blocked_no_group">目标分组不存在，请先选择或新建一个分组</string>
+    <string name="online_error_credential_lost">保存的密码已失效（清除应用数据或换机后常见），请重新输入密码</string>
+    <string name="online_browse_folder_count">%1$d 个文件夹</string>
+    <string name="online_browse_file_count">%1$d 个文件</string>
+    <string name="online_browse_empty_short">空文件夹</string>
+    <string name="online_browse_archive_unsupported">这个压缩包格式暂不支持（目前支持 zip / cbz）</string>
+    <string name="online_browse_archive_encrypted">压缩包已加密，暂不支持</string>
+    <string name="online_browse_archive_no_media">压缩包里没有可显示的图片或视频（可能是分卷包或不支持的格式）</string>
+    <string name="online_browse_archive_open_first">压缩包要先点进去，勾选里面的图片或视频</string>
+    <string name="online_browse_more">更多</string>
+    <string name="online_browse_select_all">全选</string>
+    <string name="online_browse_select_none">取消全选</string>
+    <string name="online_browse_view_switch">切换视图</string>
+    <string name="online_browse_view_list">列表</string>
+    <string name="online_browse_view_grid">网格</string>
+    <string name="sort_direction">排序方向</string>
+    <string name="online_browse_retry">重试</string>
+    <string name="online_browse_refresh_failed">刷新失败：检查网络，或该目录是否还在</string>
+    <string name="online_browse_show_hidden">显示隐藏项</string>
+    <string name="online_netdisk_show_password">显示密码</string>
+    <string name="online_netdisk_hide_password">隐藏密码</string>
+    <string name="online_netdisk_password_unreadable">已保存的密码无法读取（换机或清除过数据），请重新输入</string>
+    <string name="online_browse_search_indexing">正在索引 %1$d/%2$d 个目录…</string>
+    <string name="online_browse_search_results_count">找到 %1$d 项</string>
+    <string name="online_browse_search_empty">没有找到匹配的内容</string>
+    <string name="settings_blur">模糊</string>
+    <string name="settings_blur_hint">柔化图片壁纸（视频不受影响；开启后超分放大让位给锐化）</string>
+    <string name="settings_blur_strength">模糊强度</string>
+    <string name="rss_edit_type_api">图片 API</string>
+    <string name="rss_edit_url_api">接口地址</string>
+    <string name="rss_edit_url_api_hint">每行一个接口，例如 https://t.alcy.cc/json?mp=4；# 开头的行会被忽略</string>
+    <string name="rss_edit_api_categories">分类（勾选要抓的分类）</string>
+    <string name="rss_api_category_all">全部 %1$d</string>
+    <string name="rss_api_video_item">视频</string>
+    <string name="rss_edit_limits">抓取限制（留空 = 默认）</string>
+    <string name="rss_edit_max_per_fetch">每轮抓取上限</string>
+    <string name="rss_edit_max_per_fetch_hint">一次刷新最多收录多少条；图片 API 默认 32</string>
+    <string name="rss_edit_keep_count">保留条数</string>
+    <string name="rss_edit_keep_count_hint">每个源最多保留多少条，超出丢弃最旧的；不能小于每轮上限</string>
+    <string name="rss_edit_cooldown_minutes">自动刷新间隔（分钟）</string>
+    <string name="rss_edit_cooldown_hint">进入列表时自动刷新的最小间隔；0 表示不限制</string>
+    <string name="rss_edit_limit_none">不限制</string>
 </resources>
 

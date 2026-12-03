@@ -8,18 +8,21 @@ import java.io.File
 
 /**
  * 网盘（WebDAV）下载文件的落点：应用私有目录 `files/online/<源 id>/`，或用户自选的
- * SAF 目录（**与订阅源的下载目录分开**，各有各的设置项）。
+ * SAF 目录 —— **和订阅导入用同一个目录设置**（[RssDownloadDir.KEY]）。
  *
- * 为什么单独一个键：订阅目录是给订阅导入用的，网盘下载可能是几百 MB 的视频，用户往往
- * 想让它们落在别的盘/别的相册目录里；混用一个键会让"我只想改网盘的位置"变成"连订阅也改"。
+ * 以前这里是独立的 `webdav_download_dir` 键，用户得在设置里改两处才能让两类文件
+ * 落到一起；现在只有一处。旧键的值由 [RssDownloadDir.load] 在首次读取时并进来。
+ *
+ * 只保留"把私有文件复制进树"这一份网盘专属逻辑。
  */
 object OnlineDownloadDir {
 
-    const val KEY = "webdav_download_dir"
+    /** 与订阅共用同一个键 —— 网盘下载位置不再单独设置。 */
+    const val KEY = RssDownloadDir.KEY
 
-    suspend fun load(context: Context): String = SafTreeDir.load(context, KEY)
+    suspend fun load(context: Context): String = RssDownloadDir.load(context)
 
-    suspend fun save(context: Context, treeUri: String) = SafTreeDir.save(context, KEY, treeUri)
+    suspend fun save(context: Context, treeUri: String) = RssDownloadDir.save(context, treeUri)
 
     fun persist(context: Context, treeUri: Uri) = SafTreeDir.persist(context, treeUri)
 
@@ -65,7 +68,16 @@ object OnlineDownloadDir {
                 return null
             }
             context.contentResolver.openOutputStream(doc)?.use { out ->
-                file.inputStream().use { input -> input.copyTo(out) }
+                // 1MB 一块（理由同 RssMediaImporter.publishToTree：SAF 每次 write 都是
+                // 一次 binder 调用，8KB 默认缓冲下大视频的"复制"比下载还慢）。
+                file.inputStream().use { input ->
+                    val buffer = ByteArray(1 shl 20)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        out.write(buffer, 0, read)
+                    }
+                }
             } ?: run {
                 AppLog.w(TAG, "openOutputStream returned null for $doc")
                 return null

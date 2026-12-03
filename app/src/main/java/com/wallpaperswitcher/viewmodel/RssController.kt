@@ -138,6 +138,15 @@ internal class RssController(
      * 自动把新内容顶到列表上。同一源的旧任务会先取消，避免并发抓同一个源。
      */
     fun launchRefreshRss(source: com.wallpaperswitcher.data.RssSource, index: Int) {
+        // 图片 API 源：进入列表时的自动刷新要受冷却时间约束（见
+        // RssSync.IMAGE_API_MIN_REFRESH_INTERVAL_MS）。否则每进一次就换一批
+        // 随机图，"列表不断更新、没有限制"。
+        if (!com.wallpaperswitcher.engine.RssSync.canAutoRefresh(
+                source, System.currentTimeMillis(),
+            )
+        ) {
+            return
+        }
         rssFetchJobs.remove(source.id)?.cancel()
         val job = scope.launch {
             try {
@@ -150,6 +159,21 @@ internal class RssController(
             }
         }
         rssFetchJobs[source.id] = job
+    }
+
+    /**
+     * 手动刷新一个源（下拉刷新）：**不受**图片 API 的自动刷新冷却限制。
+     *
+     * 冷却挡的是"进入列表就自动换一批"，用户主动下拉显然是想换新图，
+     * 所以这里直接抓，抓完由房间表把新条目顶到列表里。
+     */
+    suspend fun refreshRssNow(sourceId: Long) {
+        try {
+            com.wallpaperswitcher.engine.RssSync.refresh(app, sourceId, initialPages = 1)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            AppLog.w("RssRefresh", "manual refresh failed: ${e.javaClass.simpleName}")
+        }
     }
 
     /** In-flight subscription fetch per source (cancelled when it is preempted). */
@@ -564,6 +588,8 @@ internal class RssController(
         groupId: Long,
         extraHeaders: Map<String, String> = emptyMap(),
         onProgress: (Int, Int) -> Unit = { _, _ -> },
+        /** 下载中的字节进度：单条视频这种大文件靠它推进「分组详情」的进度条。 */
+        onBytes: (url: String, done: Long, total: Long) -> Unit = { _, _, _ -> },
     ) {
         val source = try {
             db.rssSourceDao().getById(article.sourceId)
@@ -571,10 +597,12 @@ internal class RssController(
             null
         }
         val report = com.wallpaperswitcher.engine.RssMediaImporter
-            .importImages(app, source, urls, groupId, extraHeaders, onProgress)
+            .importImages(app, source, urls, groupId, extraHeaders, onProgress, onBytes)
         val message = when {
             report.blocked == "wifi" -> str(R.string.rss_blocked_wifi)
             report.blocked == "limit" -> str(R.string.rss_blocked_limit)
+            // 目标分组不存在（用户删掉了）：提示先选分组，**不自动新建**。
+            report.blocked == "no_group" -> str(R.string.rss_blocked_no_group)
             report.failed > 0 ->
                 str(R.string.rss_add_to_group_partial, report.added, report.failed)
             else -> str(R.string.rss_add_to_group_done, report.added)
@@ -665,6 +693,12 @@ internal class RssController(
         enabled: Boolean,
         changes: Map<String, String?>,
         rawOverride: String?,
+        /** 每轮抓取上限（0 = 默认）。 */
+        maxPerFetch: Int = source.maxPerFetch,
+        /** 每源保留上限（0 = 默认）。 */
+        keepCount: Int = source.keepCount,
+        /** 自动刷新冷却分钟（0 = 默认）。 */
+        refreshCooldownMinutes: Int = source.refreshCooldownMinutes,
     ): String? = withContext(Dispatchers.IO) {
         val trimmedUrl = url.trim()
         if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
@@ -704,6 +738,9 @@ internal class RssController(
             type = type,
             enabled = enabled,
             rawJson = raw,
+            maxPerFetch = maxPerFetch.coerceIn(0, 200),
+            keepCount = keepCount.coerceIn(0, 5000),
+            refreshCooldownMinutes = refreshCooldownMinutes.coerceIn(0, 10_080),
         )
         try {
             db.rssSourceDao().update(updated)

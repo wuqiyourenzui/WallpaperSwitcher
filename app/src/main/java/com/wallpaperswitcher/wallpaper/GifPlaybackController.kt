@@ -64,6 +64,9 @@ internal class GifPlaybackController(
     private val gifMaxFrameIntervalMs = 1_000L
     private val gifFrameDelayMarginMs = 8L
     private val gifPausedPollMs = 5_000L
+
+    /** "没帧"时最多重播几次再回退静态首帧。 */
+    private val maxGifRestarts = 2
     private val gifHealthPollMs = 5_000L
     private val gifHealthWaitMs = 60_000L
     private val gifFrameFailureLimit = 5
@@ -78,9 +81,27 @@ internal class GifPlaybackController(
      * every [nudge] (see the runnable's self-check).
      */
     @Volatile private var gifTickGeneration = 0
+
+    /** 最近一次 tick 的时刻：给 tick 开头的同刻去重用（见 nudge）。 */
+    @Volatile private var lastTickAtMs = 0L
     // Diagnostics: proves the GIF pipeline actually presented a frame (or
     // explains why the health watchdog never fired).
     @Volatile private var gifFirstFrameLogged = false
+    /**
+     * 最近一次**真正上屏**的帧时刻（elapsedRealtime）。
+     *
+     * 健康检查原来只看"8 秒内有没有帧"，而隐藏期间动画本来就是停着的 ——
+     * 于是"暂停 8 秒"会被判成"GIF 坏了"，直接把画面换成静态首帧（真机：
+     * 出 1 帧 → paused → 8s 后 fallback（GIF 就此不动）。现在用它区分
+     * "真的没帧"和"只是暂停过"。
+     */
+    @Volatile private var lastFrameAtMs = 0L
+    /** 最近一次播放请求：可见恢复时 ticker 若已被停掉，用它原地重播。 */
+    @Volatile private var lastGifUri: String? = null
+    @Volatile private var lastGifMode: ScaleMode = ScaleMode.FILL
+    @Volatile private var lastGifMediaId = 0L
+    /** "8 秒没帧"时先重播试几次，仍不行才回退静态首帧（避免一次抖动就永久变静态）。 */
+    @Volatile private var gifRestartAttempts = 0
     // GIF frame rasterization runs on its own HandlerThread: at 20fps a
     // main-thread ticker would compete with composition whenever a
     // GIF wallpaper was active while the app was open.
@@ -107,6 +128,13 @@ internal class GifPlaybackController(
 
     fun play(uriStr: String, scaleMode: ScaleMode, mediaId: Long) {
         if (!host.surfaceReady()) return
+        // 新的一次播放：重启计数归零。
+        gifRestartAttempts = 0
+        // 记下这次请求：可见恢复时如果 ticker 已经不在了，就用它原地重播。
+        lastGifUri = uriStr
+        lastGifMode = scaleMode
+        lastGifMediaId = mediaId
+        lastFrameAtMs = android.os.SystemClock.elapsedRealtime()
         pendingGifUri = uriStr
         // Decode off the main thread: ImageDecoder's first pass for a large
         // GIF can take tens of ms and would jank the UI on the main looper.
@@ -230,7 +258,27 @@ internal class GifPlaybackController(
             }
             delay(8_000L)
             if (host.engineDestroyed()) return@launch
+            // 这 8 秒里可能从可见变成隐藏（锁屏/切 App）：隐藏期间动画本来就
+            // 是停的，"没有新帧"不是故障。等下一次可见重画时再挂新的看门狗。
+            if (host.powerSaveMode()) return@launch
             if (!host.isCurrentMedia(mediaId) || gifFirstFrameLogged) return@launch
+            // 真的出过帧（哪怕中途暂停又恢复）就不回退成静态首帧。
+            if (android.os.SystemClock.elapsedRealtime() - lastFrameAtMs < 8_000L) {
+                return@launch
+            }
+            // 先尝试重播（最多 maxGifRestarts 次）：drawable 被关闭、ticker 死链
+            // 这类问题重播一次就好了；直接回退静态首帧会让 GIF 永久不动。
+            if (gifRestartAttempts < maxGifRestarts) {
+                gifRestartAttempts++
+                AppLog.w(
+                    tag,
+                    "GIF produced no frame for 8s; restarting playback " +
+                        "($gifRestartAttempts/$maxGifRestarts)",
+                )
+                play(uriStr, lastGifMode, mediaId)
+                startHealthMonitor(mediaId, uriStr)
+                return@launch
+            }
             AppLog.w(tag, "GIF produced no frame for 8s; falling back to first frame")
             // Baked: this frame is drawn by the GIF path, not the quad.
             val bmp = host.loadBakedBitmap(uriStr) ?: return@launch
@@ -471,12 +519,24 @@ internal class GifPlaybackController(
         val tickGen = ++gifTickGeneration
         val runnable = object : Runnable {
             override fun run() {
+                // 同一时刻的重复 tick（nudge 在 run 执行中又 post 了一次）直接忽略，
+                // 否则会出现两条并行的链，动画变成双倍速。
+                val tickNow = android.os.SystemClock.elapsedRealtime()
+                if (tickNow - lastTickAtMs < 10L) return
+                lastTickAtMs = tickNow
                 // A newer ticker superseded this one (startGifTicker
                 // replaced gifFrameRunnable, pause() nulled it, or nudge()
                 // restarted it): stop this chain instead of drawing with a
                 // stale drawable.
                 if (gifFrameRunnable !== this || tickGen != gifTickGeneration) return
-                if (gifDrawable == null) return
+                if (gifDrawable == null) {
+                    // 没有 drawable 可画（解码失败、或被 pause 的 stop/close 关掉了）：
+                    // 这条链已经死了。把句柄清掉，否则 resumeFromHidden() 会以为
+                    // "ticker 还在" 只去 nudge —— 而 nudge 对空 drawable 是空操作，
+                    // 动画就永远停在最后一帧（真机日志：paused 之后再无帧）。
+                    gifFrameRunnable = null
+                    return
+                }
                 // Not visible (screen off / another app in front / the
                 // system live-wallpaper dialog): pause the animation
                 // COMPLETELY, exactly like video does. stop() freezes it on
@@ -559,6 +619,7 @@ internal class GifPlaybackController(
                         // Visible playback again: the next hidden episode
                         // announces itself.
                         gifPauseAnnounced = false
+                        lastFrameAtMs = android.os.SystemClock.elapsedRealtime()
                         if (!gifFirstFrameLogged) {
                             gifFirstFrameLogged = true
                             AppLog.d(tag, "GIF frame presented: ${bmp.width}x${bmp.height} mode=$mode")
@@ -601,6 +662,7 @@ internal class GifPlaybackController(
                         }
                     }
                 }
+                // 续拍：这一拍画完再排下一拍（帧间隔按 GIF 自己的时长算）。
                 gifHandler?.postDelayed(this, gifFrameStepMs(frameDelaysMs, frameIndex))
             }
         }
@@ -664,6 +726,42 @@ internal class GifPlaybackController(
     }
 
     /**
+     * 壁纸重新可见时恢复 GIF。
+     *
+     * 以前这里只调 [nudge]，而 nudge 对**已经被 pause 掉的 ticker 是空操作**
+     * （`gifFrameRunnable == null` 直接 return）。于是在"出 1 帧 → 隐藏 →
+     * ticker 被停"之后，动画永远起不来，8 秒后健康检查再把画面换成静态首帧 ——
+     * 真机日志就是这样：`GIF frame presented` → `GIF paused` → 8s 后
+     * `GIF produced no frame for 8s; falling back`，之后再没有 `GIF resumed`。
+     *
+     * 现在：ticker 活着就 nudge；死了就按最后一次播放请求原地重播。
+     *
+     * @return true = 已经恢复（或本来就在播）；false = 没有可恢复的 GIF
+     */
+    fun resumeFromHidden(): Boolean {
+        if (isActive()) {
+            nudge()
+            return true
+        }
+        // 有残缺的 ticker（drawable 已经没了）：先摘掉，再按最后请求重播。
+        val hadTicker = gifFrameRunnable != null
+        val hadDrawable = gifDrawable != null
+        gifFrameRunnable?.let { runnable -> gifHandler?.removeCallbacks(runnable) }
+        gifFrameRunnable = null
+        val uri = lastGifUri ?: return false
+        val mediaId = lastGifMediaId
+        if (mediaId <= 0L) return false
+        AppLog.d(
+            tag,
+            "GIF not active while hidden (ticker=$hadTicker, drawable=$hadDrawable); " +
+                "restarting playback",
+        )
+        play(uri, lastGifMode, mediaId)
+        startHealthMonitor(mediaId, uri)
+        return true
+    }
+
+    /**
      * Resume the GIF ticker immediately. Only the paused branch posts with
      * [gifPausedPollMs], so without this nudge the animation would restart
      * up to 5s after the desktop came back. Pending callbacks are removed
@@ -673,10 +771,11 @@ internal class GifPlaybackController(
     fun nudge() {
         val runnable = gifFrameRunnable ?: return
         val handler = gifHandler ?: return
-        // Even when removeCallbacks is a no-op (the runnable is running right
-        // now), the bump makes that in-flight chain retire instead of queueing
-        // its own follow-up - so exactly one chain survives.
-        gifTickGeneration++
+        // **不要**递增 gifTickGeneration：runnable 开头就拿它做自检，
+        // 递增会让被 post 的那一拍直接 return，链从此断掉 —— 这正是
+        // "壁纸被遮挡一次、回到桌面 GIF 就停了"的根因（真机日志：只有
+        // `GIF paused`，之后再没有 `GIF resumed`／任何帧，8 秒后回退静态首帧）。
+        // 双链（nudge 恰好在 run 执行中发生）由 tick 开头的同刻去重挡住。
         handler.removeCallbacks(runnable)
         handler.post(runnable)
     }

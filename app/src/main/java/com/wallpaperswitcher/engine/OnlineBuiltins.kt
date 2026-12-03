@@ -63,12 +63,10 @@ internal object OnlineBuiltins {
             AppLog.w(TAG, "read failed: ${t.javaClass.simpleName}")
             return
         }
-        val groupId = try {
-            ensureGroup(context, db)
-        } catch (t: Throwable) {
-            AppLog.w(TAG, "group unavailable: ${t.javaClass.simpleName}")
-            return
-        }
+        // **不再自动创建「在线壁纸」分组**（用户要求）：源行先以 groupId = 0
+        // 落库，只有用户真的打开某个源（[setEnabled]）或第一次下载
+        // （[com.wallpaperswitcher.engine.OnlineSync] 的 resolveTargetGroup）时
+        // 才建组。这样"从没开过在线源"的安装里不会多出一个空分组。
         for (provider in PROVIDERS) {
             val row = existing.firstOrNull { it.type == provider.type }
             try {
@@ -77,7 +75,8 @@ internal object OnlineBuiltins {
                         OnlineSource(
                             type = provider.type,
                             name = provider.label,
-                            groupId = groupId,
+                            // 0 = 尚未分配分组（见上面的说明）
+                            groupId = 0L,
                             enabled = false,
                             intervalMinutes = provider.intervalMinutes,
                             wifiOnly = true,
@@ -85,8 +84,11 @@ internal object OnlineBuiltins {
                             maxPerRun = provider.maxPerRun,
                         )
                     )
-                } else if (row.groupId != groupId) {
-                    dao.update(row.copy(groupId = groupId))
+                } else if (row.enabled && row.lastFetchAt == 0L && row.groupId <= 0L) {
+                    // 旧版播种时内置源是 enabled=true：这类"从没成功下载过、
+                    // 也没有分组"的行会在后台周期性跑同步，顺手把「在线壁纸」
+                    // 分组建出来。按新默认值（内置源默认关闭）关掉它。
+                    dao.update(row.copy(enabled = false))
                 } else if (row.name != provider.label || row.intervalMinutes != provider.intervalMinutes ||
                     row.maxPerRun != provider.maxPerRun || row.keepCount != KEEP_COUNT
                 ) {

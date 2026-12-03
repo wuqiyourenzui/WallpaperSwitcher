@@ -249,8 +249,15 @@ internal fun WallpaperRenderer.decodeLoop(uriStr: String, scaleMode: ScaleMode, 
                 // display (the old fixed 1280px cap made large videos blurry)
                 // while avoiding the wasted power/memory of decoding far
                 // larger sources (4K/8K videos) at full size.
-                val screenWpx = context.resources.displayMetrics.widthPixels
-                val screenHpx = context.resources.displayMetrics.heightPixels
+                // 用壁纸 Surface 的真实尺寸（renderer.screenW/H），不是
+                // context.resources.displayMetrics：后者是"应用窗口"的尺寸，
+                // 应用界面横屏时会给出 2608x1200，和 refreshVideoQuad 的
+                // 判定（surface）打架，解码上限/补转就会按两套尺寸各算一次。
+                // 图片那条路径就是这么错的，见 MediaBitmapLoader.screenSpan。
+                val screenWpx = if (screenW > 0f) screenW.toInt()
+                    else context.resources.displayMetrics.widthPixels
+                val screenHpx = if (screenH > 0f) screenH.toInt()
+                    else context.resources.displayMetrics.heightPixels
                 // The engine may turn the video another 90° (auto rotate
                 // mismatch, see refreshVideoQuad): what lands on screen is then
                 // the swapped rect, so the FIT size - and the decode cap derived
@@ -450,7 +457,9 @@ internal fun WallpaperRenderer.decodeLoop(uriStr: String, scaleMode: ScaleMode, 
                 }
 
                 // --- Setup MediaCodec on THIS thread (decode thread) ---
-                val warm = if (reuseSession) sessionDecoder else null
+                // reuseGl = false 时下面会新建 SurfaceTexture/Surface，旧 codec 仍绑在
+                // 已释放的 Surface 上，只能一起丢掉重建（见 attemptVideoSetup）。
+                val warm = if (reuseSession && reuseGl) sessionDecoder else null
                 val dec: MediaCodec
                 if (warm != null) {
                     // Loop restart of the same file: keep the warmed codec and
@@ -493,12 +502,35 @@ internal fun WallpaperRenderer.decodeLoop(uriStr: String, scaleMode: ScaleMode, 
                         continue
                     }
                 } else {
+                    // 壁纸不可见（应用在前台 / 熄屏）时**不要**建立解码 session。
+                    //
+                    // 症状（用户报告 + 截图确认）：桌面是图片时进应用待一会儿，定时
+                    // 切换在后台把壁纸换成视频，回桌面后视频上下颠倒 180°，过一会
+                    // （一次 session 重建）才自己好。
+                    // 日志证明旋转参数完全一致：两次 `Video started` 都是
+                    // rot=0，texMatrix=(1,0,0,-1)，quad 尺寸相同，`extra=false`。
+                    // 唯一的差别就是**这次 session 是在不可见时建的** —— 那时 EGL
+                    // surface 还没按当前可见状态配置好，首帧被画反了。
+                    // 等可见再建即可（代价：回桌面多等一次 configure，约一两百毫秒）。
+                    while (powerSaveMode && !Thread.currentThread().isInterrupted) {
+                        synchronized(pauseLock) {
+                            if (powerSaveMode) {
+                                try {
+                                    pauseLock.wait(PAUSE_WAIT_MAX_MS)
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                }
+                            }
+                        }
+                    }
                     dec = MediaCodec.createDecoderByType(mime)
                     dec.configure(format, cs, null, 0)
                     dec.start()
                 }
                 localDecoder = dec
                 decoder = dec
+                // 新 playback pass：前两帧只"消费"不绘制（见渲染 post 的注释）。
+                framesToSkip.set(2)
                 // Audio/video re-anchor: a new playback pass starts here, so the
                 // audio thread may start (or restart) its own pass. Kept after
                 // dec.start() so a pass that fails to set up never makes noise.
@@ -526,12 +558,35 @@ internal fun WallpaperRenderer.decodeLoop(uriStr: String, scaleMode: ScaleMode, 
                 val colorRange = format.getIntegerSafe(MediaFormat.KEY_COLOR_RANGE)
                 val colorDesc = com.wallpaperswitcher.engine.VideoColor
                     .describe(colorStd, colorTrc, colorRange)
+                // 容器里的旋转元数据：同一文件在不同 session 下如果这里不一样，
+                // 就说明 codec 有时按它转过、有时没转 —— 那正是"视频倒 180°、
+                // 过一会儿自己好"的来源（画面参数一模一样，帧内容方向不同）。
+                val containerRotation = format.getIntegerSafe(MediaFormat.KEY_ROTATION)
                 AppLog.d(
                     TAG,
                     "Video started: ${videoW}x${videoH} @ " +
                         "${if (declaredFps > 0) "${declaredFps}fps" else "unspecified fps"} " +
-                        "codec=$codecName color=$colorDesc"
+                        "codec=$codecName color=$colorDesc " +
+                        "rot=${containerRotation ?: -999} mimeRot=" +
+                        "${format.getIntegerSafe("rotation-degrees") ?: -999}"
                 )
+                // HDR→SDR：**只看解码器输出**。解码器若已自行转成 SDR，这里必须是 0，
+                // 否则会把画面再压暗一次；只有它仍输出 PQ/HLG 时才需要 GL 侧 tonemap。
+                run {
+                    val outFormat = try {
+                        dec.outputFormat
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    val outTransfer = outFormat?.getIntegerSafe(MediaFormat.KEY_COLOR_TRANSFER) ?: 0
+                    val mode = com.wallpaperswitcher.engine.VideoColor.tonemapModeForOutput(outTransfer)
+                    applyVideoTonemap(mode)
+                    AppLog.d(
+                        TAG,
+                        "Video output color: ${com.wallpaperswitcher.engine.VideoColor.transferName(outTransfer)} " +
+                            "-> glTonemap=$mode"
+                    )
+                }
                 if (com.wallpaperswitcher.engine.VideoColor.needsToneMapping(colorStd, colorTrc)) {
                     // 只报事实，不改渲染：真要做 tonemap 是另一件事（需要读回像素或
                     // 换 Surface 配置），先把"为什么这个视频发灰"变成可诊断。
@@ -543,6 +598,7 @@ internal fun WallpaperRenderer.decodeLoop(uriStr: String, scaleMode: ScaleMode, 
                 }
                 // 帧率自适应（B 项）用它做基准：源帧率未知时不参与判断。
                 resetEnhanceAdaptation(declaredFps, gen)
+                passSchedStatStart = readThreadSchedStat(android.os.Process.myTid())
 
                 // --- Inner decode loop (one playback pass) ---
                 val bufferInfo = MediaCodec.BufferInfo()
@@ -665,6 +721,25 @@ internal fun WallpaperRenderer.decodeLoop(uriStr: String, scaleMode: ScaleMode, 
                                     try {
                                         st.updateTexImage()
                                         st.getTransformMatrix(videoTexMatrix)
+                                        // 新 session 的前两帧只消费、不上屏。
+                                        //
+                                        // 症状（用户报告）：桌面是图片时，进应用待一会儿
+                                        // 让定时切换在后台把壁纸换成视频，回桌面后视频
+                                        // 上下颠倒 180°，过一会儿自己恢复。
+                                        // 日志证明**不是旋转算错**：出问题那帧的
+                                        // texMatrix / quad / extra 与正常时逐字节一致
+                                        // （m=(1,0,0,-1)、src=720x1248、axesSwapped=false）。
+                                        // 差别在 SurfaceTexture 刚 attach / 纹理刚重建：
+                                        // 头一两帧的 buffer 与变换矩阵还没稳定，画出来
+                                        // 就是反的；等下一次 session 重建后又"自己好了"。
+                                        // 丢掉这两帧，代价是 33ms（60fps），用户看不到。
+                                        val skip = framesToSkip.getAndUpdate {
+                                            if (it > 0) it - 1 else 0
+                                        }
+                                        if (skip > 0) return@post
+                                        // 丢掉"矩阵还没就绪"的帧（单位矩阵 = 没有 v 翻转，
+                                        // 画出来正好上下颠倒 180°）。见 shouldSkipUnstableVideoFrame。
+                                        if (shouldSkipUnstableVideoFrame(videoTexMatrix)) return@post
                                         renderVideoFrame(videoTexMatrix)
                                     } catch (t: Throwable) {
                                         // Once per frame while the SurfaceTexture or the GL

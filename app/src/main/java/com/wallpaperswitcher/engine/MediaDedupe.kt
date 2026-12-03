@@ -17,8 +17,8 @@ import kotlinx.coroutines.withContext
  * 判断用的是**感知哈希**（dHash，9x8 亮度差分 = 64 bit），只比较：
  *  - 同一个分组内（跨分组的同一张图是合法的：桌面组和锁屏组各留一份）；
  *  - 宽高比接近（2% 容差）；
- *  - 哈希距离 <= [MAX_DISTANCE] 且两份面积不同（面积相同又只有"完全相同的哈希"
- *    才会删，避免把两张相似的图误判成重复）。
+ *  - **哈希完全相同**才删（v1.2 起收紧：原先"距离 <= [MAX_DISTANCE] 且面积不同"
+ *    会把同一张图的不同裁切 / 加水印版本当成重复删掉，用户只看到"导入的图少了几张"）。
  *
  * 只处理应用自己下载的文件（`files/rss`、`files/online`、`files/shared` 下的
  * 图片）：相册 / SAF 的原图不动。纯逻辑部分（dHash 与配对计划）可单测，IO 部分
@@ -83,11 +83,11 @@ object MediaDedupe {
         for ((_, group) in candidates.groupBy { it.groupId }) {
             val kept = ArrayList<Candidate>()
             for (candidate in group.sortedByDescending { it.area }) {
+                // 只有**完全相同**的 dHash 才算重复：同一张图的不同尺寸（缩略图 vs
+                // 原图、重复下载）哈希一致，而"相似但不同"的图一律保留。
                 val keeper = kept.firstOrNull { existing ->
                     sameAspect(existing, candidate) &&
-                        hamming(existing.hash, candidate.hash) <= MAX_DISTANCE &&
-                        (existing.area > candidate.area ||
-                            hamming(existing.hash, candidate.hash) == 0)
+                        hamming(existing.hash, candidate.hash) == 0
                 }
                 if (keeper != null) drops.add(candidate) else kept.add(candidate)
             }
@@ -160,8 +160,10 @@ object MediaDedupe {
             // 行删掉之后再删文件：只有当没有任何行还引用它时才删。
             val stillReferenced = try {
                 dao.getUrisLike("file://$filesRoot/%").toHashSet()
-            } catch (_: Throwable) {
-                HashSet()
+            } catch (t: Throwable) {
+                // 取不到引用集合 ≠ 没有引用：行已删，文件一律保留。
+                AppLog.w(TAG, "reference lookup failed, keeping files: ${t.javaClass.simpleName}")
+                return@withContext Result(removed, freed, failed)
             }
             for (drop in drops) {
                 if (drop.uri in stillReferenced) continue

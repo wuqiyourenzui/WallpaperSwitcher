@@ -30,6 +30,30 @@ internal object AjaxCircuit {
      */
     const val SAME_URL_LIMIT = 3
 
+    /**
+     * 一次 JS 求值内最多真发多少个 `java.ajax` 请求。
+     *
+     * 域名熔断只认传输层失败，同址限流只认同一个 URL；一条 `for(i=0;;i++)`
+     * 拼不同 URL 的规则可以绕过两者，而且每次请求都会把耗时"退还"给 JS 超时
+     * 预算 —— 结果是没有超时、没有熔断的无限请求。这里给每次求值一个硬上限。
+     */
+    const val MAX_REQUESTS_PER_EVALUATION = 500
+
+    /** 本线程当前求值已经发出的请求数（由 [beginEvaluation] 清零）。 */
+    private val evaluationRequests = ThreadLocal<Int>()
+
+    /** 每次求值开始时调用（见 LegadoJsRuntime.enter）。 */
+    fun beginEvaluation() {
+        evaluationRequests.set(0)
+    }
+
+    /** 记一次请求；返回 true 表示本次求值的预算已用尽，调用方不要再发。 */
+    fun requestBudgetExhausted(): Boolean {
+        val n = (evaluationRequests.get() ?: 0) + 1
+        evaluationRequests.set(n)
+        return n > MAX_REQUESTS_PER_EVALUATION
+    }
+
     /** 这次异常算不算「传输层失败」（HTTP 状态码不算）。 */
     fun isTransportFailure(t: Throwable): Boolean {
         if (t is com.wallpaperswitcher.engine.FetchException) {

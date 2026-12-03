@@ -11,8 +11,8 @@ import com.wallpaperswitcher.util.AppLog
 /**
  * 用户自选的 SAF 目录（`content://…/tree/…`）的读写公共实现。
  *
- * 订阅导入（[RssDownloadDir]）和网盘下载（[OnlineDownloadDir]）各自持有一个键，
- * 但"读/存/持久化授权/取显示名"的代码完全一样 —— 以前是两份逐字重复的实现。
+ * 订阅导入（[RssDownloadDir]）和网盘下载（[OnlineDownloadDir]）共用同一个键
+ * （网盘那边只是别名），"读/存/持久化授权/取显示名"的代码只写一份。
  */
 internal object SafTreeDir {
 

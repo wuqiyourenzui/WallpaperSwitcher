@@ -86,18 +86,30 @@ internal class MediaBitmapLoader(
         srcW: Int,
         srcH: Int
     ): Boolean {
-        val (cachedW, cachedH) = host.cachedScreenSize()
-        var sw = cachedW
-        var sh = cachedH
-        if (sw <= 0 || sh <= 0) {
-            val metrics = host.metrics()
-            sw = metrics.widthPixels
-            sh = metrics.heightPixels
-        }
+        val (sw, sh) = screenSpan()
         if (sw <= 0 || sh <= 0) return false
         return com.wallpaperswitcher.engine.BitmapUtils.wantsQuarterTurn(
             srcW, srcH, sw, sh, host.autoRotateMismatch()
         )
+    }
+
+    /**
+     * 旋转判定与解码目标该用的"屏幕"尺寸：**优先壁纸 Surface 的真实尺寸**
+     * （引擎在 onSurfaceChanged 里缓存，见 [Host.cachedScreenSize]）。
+     *
+     * 不能直接用 getScreenMetrics()：它读的是**应用窗口**
+     * （WindowManager.currentWindowMetrics）。应用界面处于横屏时（全屏视频页
+     * 就是这么干的），或者 ROM 在 Surface 重建后仍上报旧方向时，它会返回
+     * 2608x1200 这种横屏尺寸，于是 quarterTurnFor 把"横屏图要不要转 90°"
+     * 反着算：横屏图判成"和屏幕同向"→不转，竖屏图判成"要转"→转 90°。
+     * 真机上表现就是"应用在前台时定时切到的横屏图没按设置逆时针转，
+     * 回到桌面还是躺着的"。
+     */
+    private fun screenSpan(): Pair<Int, Int> {
+        val (cachedW, cachedH) = host.cachedScreenSize()
+        if (cachedW > 0 && cachedH > 0) return cachedW to cachedH
+        val metrics = host.metrics()
+        return metrics.widthPixels to metrics.heightPixels
     }
 
     fun rotateBitmap90(bmp: Bitmap, clockwise: Boolean): Bitmap {
@@ -155,9 +167,22 @@ internal class MediaBitmapLoader(
         uriStr: String,
         media: com.wallpaperswitcher.data.WallpaperImage? = null
     ): com.wallpaperswitcher.engine.BitmapUtils.EngineImage? {
+        // 把壁纸 Surface 的尺寸显式传给解码器：既决定"要不要转 90°"，
+        // 也决定解码目标大小。以前这里传 null/null，落到 getScreenMetrics()
+        // 的应用窗口尺寸上，于是应用界面横屏时旋转方向被算反（见 [screenSpan]）。
+        val (sw, sh) = screenSpan()
+        val metrics = host.metrics()
+        if (sw != metrics.widthPixels || sh != metrics.heightPixels) {
+            // 只有窗口尺寸和壁纸表面尺寸不一致时才打这一行：它正是
+            // "定时切换的旋转方向不对"这类报告的第一手证据。
+            AppLog.d(
+                TAG,
+                "image span: surface=${sw}x$sh window=${metrics.widthPixels}x${metrics.heightPixels}"
+            )
+        }
         return com.wallpaperswitcher.engine.BitmapUtils.loadBitmapForEngine(
             context, uriStr, host.scaleMode(),
-            null, null, host.autoRotateMismatch(), host.autoRotateClockwise(),
+            sw, sh, host.autoRotateMismatch(), host.autoRotateClockwise(),
             media?.width ?: 0, media?.height ?: 0, media?.rotationDegrees ?: 0
         )
     }

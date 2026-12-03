@@ -1,5 +1,8 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiButton
+import com.wallpaperswitcher.ui.theme.HiChip
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -8,6 +11,12 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -83,12 +92,18 @@ import com.wallpaperswitcher.ui.theme.HiLoadingState
 import com.wallpaperswitcher.ui.theme.HiMotion
 import com.wallpaperswitcher.ui.theme.LocalAccentColor
 
-// Grid thumbnails decode deliberately below the ~312px cell (3x density) so
-// memory traffic and decode time stay tiny; slight softness is accepted in
-// exchange for smooth flinging through thousands of media.
-// 格子变宽后（140dp ≈ 385px @2.75x），解码尺寸跟着提到 288，避免放大发虚；
-// 预取与网格用的是同一个常量，所以缓存仍然命中同一份。
-private const val THUMBNAIL_DECODE_SIZE = 208
+// 缩略图解码边长现在**跟格子实际像素走**（见 GridThumbnail）：
+// 写死 208 时，本机一列是 180dp ≈ 540px，缩略图被放大 2.6 倍，分组列表一眼就是糊的。
+// 网格与预取共用同一个入口，所以两者永远命中同一份缓存 key。
+// 单个像素的边长上限 504（= 540 的 1.07 倍放大，肉眼不可见），内存与解码代价都有界。
+private fun currentThumbnailSize(context: android.content.Context): Int {
+    val dm = context.resources.displayMetrics
+    val screenWidthDp = context.resources.configuration.screenWidthDp
+    return com.wallpaperswitcher.engine.GridThumbnail.decodeSize(
+        if (screenWidthDp > 0) screenWidthDp.toFloat() else dm.widthPixels / dm.density,
+        dm.density,
+    )
+}
 
 internal fun buildGridThumbnailRequest(
     context: Context,
@@ -147,10 +162,15 @@ fun GroupDetailScreen(
     val isLoadingImages by viewModel.isLoadingImages.collectAsStateWithLifecycle()
     // 占位格子只在"还在加载"时铺：加载完成后以实际条数为准，否则删除图片后
     // totalCount 仍是旧值，网格尾部会留一排空方格，要退出重进才消失。
-    val effectiveTotal = if (isLoadingImages) {
-        if (totalCount > 0) totalCount else initialCount
-    } else {
-        images.size
+    // **网格必须按整组条数铺**（未加载的下标画占位格）。
+    //
+    // 这里原来在加载完成后写成 `images.size` —— 那只是"当前窗口加载了多少条"
+    // （默认一页 60 条），于是网格总共只有 60 格：切到第 200 张再返回时
+    // `scrollToItem(200)` 直接被夹到末尾，看起来就是"位置丢了"。
+    val effectiveTotal = when {
+        totalCount > 0 -> maxOf(totalCount, images.size + windowStart)
+        isLoadingImages -> initialCount
+        else -> images.size + windowStart
     }
     // NOTE: scanProgress is deliberately NOT collected here any more. It changes
     // up to five times a second while a folder import runs (and once per 100
@@ -172,13 +192,66 @@ fun GroupDetailScreen(
     val coroutineScope = rememberCoroutineScope()
     // Grid scroll state: used by the right-edge fast scroller and by the
     // window prefetch below.
-    val gridState = rememberLazyGridState()
+    //
+    // **必须用 rememberSaveable**：在分组里"设为壁纸"会拉起系统壁纸确认流程，
+    // 回来时 Activity 可能被系统重建（或 MIUI 回收后重建），`remember` 的
+    // gridState 会重置到顶部 —— 用户看到的就是"设完壁纸返回分组，位置没了"。
+    // LazyGridState.Saver 会把 firstVisibleItemIndex/offset 存进
+    // savedInstanceState，重建后据此恢复；数据窗口由下面的 ensureMediaRange 补。
+    val gridState = androidx.compose.runtime.saveable.rememberSaveable(
+        saver = LazyGridState.Saver,
+    ) { LazyGridState() }
+
+    // 位置**边滚边记**（不再只在 onDispose 记）。
+    //
+    // 为什么：页面销毁时列表往往已经被 `selectGroup(null)` 清空，
+    // LazyGridState 的 item 数变成 0 → firstVisibleItemIndex 被夹成 0，
+    // 在 onDispose 里读到的是 0，记下来等于没记。
+    LaunchedEffect(gridState, groupId) {
+        snapshotFlow { gridState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { index ->
+                // 只在"确实有内容"时记，避免清空瞬间把好位置覆盖成 0。
+                if (index > 0 && effectiveTotal > 0) {
+                    viewModel.rememberGridIndex(groupId, index)
+                }
+            }
+    }
+
+    // 恢复：等总数就绪后再滚（首帧时 totalCount 还是 0，滚了也会被夹回 0）。
+    var pendingRestore by androidx.compose.runtime.saveable.rememberSaveable(groupId) {
+        androidx.compose.runtime.mutableStateOf(viewModel.gridIndexFor(groupId))
+    }
+    LaunchedEffect(effectiveTotal, pendingRestore) {
+        val target = pendingRestore
+        if (target > 0 && effectiveTotal > target) {
+            gridState.scrollToItem(target)
+            pendingRestore = 0
+        }
+    }
 
     // 分页窗口预取：网格按下标渲染整组（没加载的格子先画占位），这里盯着可见
     // 范围，让 ViewModel 把边缘那一页补上。拖快速滚动条跳到远处时，layoutInfo
     // 报出的就是目标下标，于是直接换成以目标为中心的一页（见 engine.MediaWindow）。
     // 「更多」按钮的无障碍文案：整个网格只解析一次。
     val moreLabel = stringResource(R.string.cd_more)
+    // 从 savedInstanceState 恢复出来的位置：先把这一页数据要回来，再让
+    // 可见范围驱动常规预取（否则重建后前 50 格的窗口对不上远处的位置）。
+    LaunchedEffect(gridState) {
+        // rememberSaveable 恢复不了（比如被重新导航进入）时，用 VM 记住的位置。
+        val remembered = viewModel.gridIndexFor(groupId)
+        if (remembered > 0 && gridState.firstVisibleItemIndex == 0) {
+            gridState.scrollToItem(remembered)
+        }
+        val restored = gridState.firstVisibleItemIndex
+        if (restored > 0) {
+            viewModel.ensureMediaRange(
+                restored - com.wallpaperswitcher.engine.MediaWindow.PREFETCH,
+                restored + com.wallpaperswitcher.engine.MediaWindow.PREFETCH,
+            )
+        }
+    }
+
     LaunchedEffect(gridState) {
         snapshotFlow {
             val visible = gridState.layoutInfo.visibleItemsInfo
@@ -314,6 +387,9 @@ fun GroupDetailScreen(
                 onMediaChange = { filter ->
                     viewModel.setGroupMediaFilter(currentGroup.id, filter)
                 },
+                onSortChange = { sort ->
+                    viewModel.setGroupSortOrder(currentGroup.id, sort)
+                },
                 onRename = { newName -> viewModel.updateGroup(currentGroup.copy(name = newName)) },
                 onDeleteClick = {
                     viewModel.deleteGroup(currentGroup)
@@ -330,61 +406,52 @@ fun GroupDetailScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 // 主操作：添加壁纸
-                FilledTonalButton(
+                // 主操作：添加壁纸（Miuix 风格，保留图标；窄屏标签可折两行）
+                HiButton(
+                    text = stringResource(R.string.action_add_wallpaper),
                     onClick = { showAddDialog = true },
+                    icon = Icons.Filled.Add,
+                    submit = true,
+                    maxLines = 2,
+                    horizontalPadding = 8.dp,
+                    verticalPadding = 6.dp,
+                    cornerRadius = 14.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp)
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        stringResource(R.string.action_add_wallpaper),
-                        // Two lines instead of an ellipsis: on a 400dp phone the
-                        // English/Russian/Korean labels ("Add wallpapers",
-                        // "Добавить обои", "배경 화면 추가") need ~280px while the
-                        // button leaves ~230px for text - measured on the
-                        // tablet, all three buttons rendered "Добавить об…".
-                        // The row still uses one line per button; only the label
-                        // wraps, and only in the languages that need it.
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                        .height(56.dp),
+                )
 
                 if (images.isNotEmpty()) {
                     // 次要操作：批量操作
-                    FilledTonalButton(
+                    HiButton(
+                        text = stringResource(R.string.action_batch_ops),
                         onClick = {
                             selectedMap.clear()
                             isSelectionMode = true
                         },
+                        icon = Icons.Filled.Checklist,
+                        maxLines = 2,
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 6.dp,
+                        cornerRadius = 14.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.Checklist,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            stringResource(R.string.action_batch_ops),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                            .height(56.dp),
+                    )
 
                     // 次要操作：清理失效
-                    FilledTonalButton(
+                    HiButton(
+                        text = stringResource(
+                            if (cleaningBroken) R.string.action_cleaning
+                            else R.string.action_clean_broken
+                        ),
+                        icon = Icons.Outlined.BrokenImage,
+                        maxLines = 2,
+                        cornerRadius = 14.dp,
                         onClick = {
                             if (!cleaningBroken) {
                                 cleaningBroken = true
@@ -404,27 +471,12 @@ fun GroupDetailScreen(
                             }
                         },
                         enabled = !cleaningBroken,
+                        horizontalPadding = 8.dp,
+                        verticalPadding = 6.dp,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) {
-                        Icon(
-                            Icons.Outlined.BrokenImage,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            stringResource(
-                                if (cleaningBroken) R.string.action_cleaning
-                                else R.string.action_clean_broken
-                            ),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                            .height(56.dp),
+                    )
                 }
             }
         } else {
@@ -470,19 +522,49 @@ fun GroupDetailScreen(
             val fraction = if (p.totalBytes > 0L) {
                 (p.doneBytes.toFloat() / p.totalBytes).coerceIn(0f, 1f)
             } else 0f
+            // 字节数：只有 p.bytes（字节进度）时才显示。批量导入的 done/total 是
+            // "完成几项/共几项"，当成字节格式化成 "3 B / 20 B" 会误导。
+            val sizeText = remember(p.doneBytes, p.totalBytes, p.bytes) {
+                if (!p.bytes || p.doneBytes <= 0L) {
+                    null
+                } else {
+                    val done = android.text.format.Formatter.formatShortFileSize(context, p.doneBytes)
+                    if (p.totalBytes > 0L) {
+                        done + " / " + android.text.format.Formatter
+                            .formatShortFileSize(context, p.totalBytes)
+                    } else {
+                        done
+                    }
+                }
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = stringResource(R.string.online_bg_download_title) + "  " + p.name,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = LocalAccentColor.current,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.online_bg_download_title) + "  " + p.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LocalAccentColor.current,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (sizeText != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = sizeText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -490,12 +572,39 @@ fun GroupDetailScreen(
                         .clip(RoundedCornerShape(2.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(fraction.coerceAtLeast(0.02f))
-                            .fillMaxHeight()
-                            .background(LocalAccentColor.current)
-                    )
+                    if (p.totalBytes > 0L) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction.coerceAtLeast(0.02f))
+                                .fillMaxHeight()
+                                .background(LocalAccentColor.current)
+                        )
+                    } else {
+                        // 总大小未知（chunked 传输 / HLS 还没拿到第一个分片）：显示一段
+                        // 来回滑动的亮条，表示"正在下载、但不知道还剩多少"。
+                        // 这时若仍画成 2% 的固定条，用户看到的就是"进度条不动"。
+                        val transition = rememberInfiniteTransition(label = "importUnknown")
+                        val shift by transition.animateFloat(
+                            initialValue = 0f,
+                            targetValue = 1f,
+                            animationSpec = infiniteRepeatable(
+                                animation = tween(1200, easing = LinearEasing),
+                                repeatMode = RepeatMode.Restart,
+                            ),
+                            label = "importUnknownShift",
+                        )
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val barWidth = maxWidth * 0.35f
+                            val travel = (maxWidth - barWidth).coerceAtLeast(0.dp)
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = travel * shift)
+                                    .width(barWidth)
+                                    .fillMaxHeight()
+                                    .background(LocalAccentColor.current)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -537,6 +646,11 @@ fun GroupDetailScreen(
             }
         } else {
             Box(modifier = Modifier.fillMaxSize()) {
+                // 缩略图解码边长按"格子实际像素"算一次，网格与预取共用（见 GridThumbnail）。
+                val gridContext = LocalContext.current
+                val thumbnailSize = remember(gridContext) {
+                    currentThumbnailSize(gridContext)
+                }
                 LazyVerticalGrid(
                     // Adaptive columns: 3 on phones, more on tablets/landscape, so
                     // the grid uses the available width instead of fixed 3 cells.
@@ -595,6 +709,7 @@ fun GroupDetailScreen(
                         val onSetWallpaper = remember(image.id) { { previewImage = image } }
                         ImageGridItem(
                             image = image,
+                            thumbnailSize = thumbnailSize,
                             isSelected = isImageSelected,
                             selectionMode = isSelectionMode,
                             onClick = onClick,
@@ -718,7 +833,7 @@ fun GroupDetailScreen(
 
     // 失效媒体清理确认
     brokenMedia?.let { broken ->
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { brokenMedia = null },
             title = { Text(stringResource(R.string.dialog_clean_broken_title)) },
             text = {
@@ -761,6 +876,8 @@ private fun GroupInfoHeader(
     /** 时段 + 星期一次保存（见 GroupController.setGroupActiveWindowAndDays）。 */
     onWindowSave: (Int, Int, Int) -> Unit,
     onMediaChange: (String) -> Unit,
+    /** 组内顺序方向（添加顺序 / 新的在前），见 GroupController.setGroupSortOrder。 */
+    onSortChange: (String) -> Unit,
     onRename: (String) -> Unit,
     onDeleteClick: () -> Unit
 ) {
@@ -890,16 +1007,11 @@ private fun GroupInfoHeader(
                         )
                     }
                     WallpaperTarget.entries.forEach { option ->
-                        FilterChip(
+                        HiChip(
                             selected = option == currentTarget,
                             // 只切换，不弹 toast、也不在下面挂静态说明（用户要求去掉）。
                             onClick = { onTargetChange(option) },
-                            label = {
-                                Text(
-                                    stringResource(option.shortLabelRes),
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
+                            label = stringResource(option.shortLabelRes),
                             // 等宽铺满整行：三个短标签（桌面/锁屏/两者）以前挤在
                             // 左边，右边留一大片空白（平板尤其明显）。
                             modifier = Modifier
@@ -916,13 +1028,14 @@ private fun GroupInfoHeader(
                     group = group,
                     onWindowSave = onWindowSave,
                     onMediaChange = onMediaChange,
+                    onSortChange = onSortChange,
                 )
             }
         }
     }
 
     if (showDeleteConfirm) {
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text(stringResource(R.string.dialog_delete_group_title)) },
             text = {
@@ -951,7 +1064,7 @@ private fun GroupInfoHeader(
 
     if (showRenameDialog) {
         var newName by remember { mutableStateOf(group.name) }
-        AlertDialog(
+        HiAlertDialog(
             onDismissRequest = { showRenameDialog = false },
             title = { Text(stringResource(R.string.dialog_rename_group_title)) },
             text = {
@@ -1160,6 +1273,8 @@ private fun MediaPlaceholderItem() {
 @Composable
 private fun ImageGridItem(
     image: WallpaperImage,
+    /** 缩略图解码边长（像素），由网格统一算一次，保证与预取一致。 */
+    thumbnailSize: Int,
     modifier: Modifier = Modifier,
     isSelected: Boolean,
     selectionMode: Boolean,
@@ -1173,11 +1288,20 @@ private fun ImageGridItem(
     val context = LocalContext.current
     // Cache the image request + painters so scrolling (and theme-color
     // changes that recompose every grid item) never rebuild or re-fetch them.
-            val imageRequest = remember(image.uri, image.mediaType, context) {
-                buildGridThumbnailRequest(context, image, THUMBNAIL_DECODE_SIZE)
+            // size 也进 key：分屏/横竖屏切换后格子宽度变了，请求要跟着重建
+            // （否则会继续用旧尺寸的缓存 key，画面发虚）。
+            val imageRequest = remember(image.uri, image.mediaType, context, thumbnailSize) {
+                buildGridThumbnailRequest(context, image, thumbnailSize)
             }
-    val placeholderPainter = remember { ColorPainter(Color(0xFFE0E0E0)) }
-    val errorPainter = remember { ColorPainter(Color(0xFFBDBDBD)) }
+    // 占位/错误底色改用 Miuix 的表面色：以前写死成浅灰（0xFFE0E0E0），
+    // 深色模式下格子里会亮出一块白斑。
+    val miuixColors = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
+    val placeholderPainter = remember(miuixColors) {
+        ColorPainter(miuixColors.surfaceVariant)
+    }
+    val errorPainter = remember(miuixColors) {
+        ColorPainter(miuixColors.surfaceVariant.copy(alpha = 0.7f))
+    }
 
     Box(
         modifier = modifier
@@ -1217,7 +1341,8 @@ private fun ImageGridItem(
                     .fillMaxSize()
                     .background(
                         if (isSelected)
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)
+                            top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primary
+                                .copy(alpha = 0.30f)
                         else
                             MaterialTheme.colorScheme.scrim.copy(alpha = 0.15f)
                     )
@@ -1310,7 +1435,7 @@ private fun EmptyImagesHint() {
         title = stringResource(R.string.empty_images_title),
         hint = stringResource(R.string.empty_images_hint),
         icon = Icons.Outlined.AddPhotoAlternate,
-        modifier = Modifier.padding(vertical = 60.dp),
+        modifier = Modifier.padding(vertical = 48.dp),
     )
 }
 
@@ -1324,7 +1449,7 @@ fun AddWallpaperDialog(
     /** 压缩包：可以多选，里面的图片与视频会被解出来加进分组。 */
     onAddArchives: () -> Unit = {},
 ) {
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -1664,26 +1789,23 @@ fun FolderPickerDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FilterChip(
+                    HiChip(
                         selected = sortMode == 0,
                         onClick = { sortMode = 0 },
-                        shape = RoundedCornerShape(12.dp),
-                        label = { Text(stringResource(R.string.sort_media_first)) },
-                        modifier = Modifier.weight(1f)
+                        label = stringResource(R.string.sort_media_first),
+                        modifier = Modifier.weight(1f),
                     )
-                    FilterChip(
+                    HiChip(
                         selected = sortMode == 1,
                         onClick = { sortMode = 1 },
-                        shape = RoundedCornerShape(12.dp),
-                        label = { Text(stringResource(R.string.sort_name)) },
-                        modifier = Modifier.weight(1f)
+                        label = stringResource(R.string.sort_name),
+                        modifier = Modifier.weight(1f),
                     )
-                    FilterChip(
+                    HiChip(
                         selected = sortMode == 2,
                         onClick = { sortMode = 2 },
-                        shape = RoundedCornerShape(12.dp),
-                        label = { Text(stringResource(R.string.sort_time)) },
-                        modifier = Modifier.weight(1f)
+                        label = stringResource(R.string.sort_time),
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 Divider(
@@ -1878,17 +2000,17 @@ fun FolderPickerDialog(
             ) {
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
                 Spacer(modifier = Modifier.width(8.dp))
-                FilledTonalButton(
+                HiButton(
+                    text = stringResource(R.string.action_import_selected, selectedPaths.size),
+                    submit = true,
+                    cornerRadius = 14.dp,
                     enabled = selectedPaths.isNotEmpty(),
                     onClick = {
                         val selected = folders.orEmpty().filter { it.path in selectedPaths }
                         viewModel.importScannedFolders(groupId, selected)
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text(stringResource(R.string.action_import_selected, selectedPaths.size))
-                }
+                )
             }
             }
         }
@@ -1928,7 +2050,7 @@ fun WallpaperPreviewDialog(
             }
             .build()
     }
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.dialog_set_wallpaper_title)) },
         text = {
@@ -2136,9 +2258,10 @@ internal fun prefetchGroupThumbnails(
 ) {
     if (images.isEmpty() || count <= 0) return
     val loader = context.imageLoader
+    val size = currentThumbnailSize(context)
     images.take(count).forEach { image ->
         try {
-            loader.enqueue(buildGridThumbnailRequest(context, image, THUMBNAIL_DECODE_SIZE))
+            loader.enqueue(buildGridThumbnailRequest(context, image, size))
         } catch (_: Throwable) {
         }
     }

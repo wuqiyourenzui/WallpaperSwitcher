@@ -34,7 +34,35 @@ data class RssSource(
     val lastResult: String = "",
     val lastErrorAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
-)
+    /** 每轮抓取上限（0 = 用该类型的内置默认，见 RssSync）。 */
+    val maxPerFetch: Int = 0,
+    /** 每源保留上限（0 = 用该类型的内置默认）。 */
+    val keepCount: Int = 0,
+    /** 自动刷新冷却分钟（0 = 用该类型的内置默认）。 */
+    val refreshCooldownMinutes: Int = 0,
+) {
+    companion object {
+        /** 普通订阅源（RSS / Atom / JSON feed），[type] 的默认值。 */
+        const val TYPE_FEED = 0
+        /** 阅读 `type = 1`：Atom 源。 */
+        const val TYPE_ATOM = 1
+        /** 阅读 `type = 2`：JSON 规则源（含视频源）。 */
+        const val TYPE_JSON_RULES = 2
+        /**
+         * 图片 API 源。
+         *
+         * `url` 里**每行一个端点**（空行与 `#` 开头的行忽略），例如：
+         * ```
+         * https://t.alcy.cc/json?mp=4
+         * https://t.alcy.cc/json?pc=4
+         * # https://t.alcy.cc/json?acg=2   ← 视频分类，留给以后的视频链路
+         * ```
+         * 抓取时把返回的图片链接转成文章条目，用户在订阅页浏览后**手动**
+         * 选择加入分组（不像「在线来源」那样自动下载）。
+         */
+        const val TYPE_IMAGE_API = 3
+    }
+}
 
 /**
  * One feed item. `(sourceId, guid)` is the identity: a re-fetch updates the

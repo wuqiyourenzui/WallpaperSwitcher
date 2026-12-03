@@ -1,5 +1,6 @@
 package com.wallpaperswitcher.ui.screens
 
+import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -199,7 +200,7 @@ fun ColorGridPickerDialog(
     var picked by remember(currentHex) { mutableStateOf(currentHex) }
     var pickedAlpha by remember(alphaPercent) { mutableStateOf(alphaPercent) }
 
-    AlertDialog(
+    HiAlertDialog(
         onDismissRequest = onDismiss,
         // Full width on purpose. AlertDialog's default width squeezes the 12-column
         // grid into roughly 260dp, so a cell was ~20dp - far below the 48dp touch

@@ -40,6 +40,17 @@ class FolderAutoScanWorker(
     private suspend fun runScan(): androidx.work.ListenableWorker.Result {
         return try {
             val context = applicationContext
+            // 开机头几分钟：启动器加载、系统媒体扫描、其它应用自启都在抢 CPU/IO，
+            // 这时候扫盘会让刚起来的视频壁纸掉帧（用户报告"重启后视频很卡"）。
+            // 让 WorkManager 按退避稍后再来，不要在最忙的窗口里干活。
+            if (android.os.SystemClock.elapsedRealtime() < BOOT_GRACE_MS) {
+                AppLog.d(
+                    TAG,
+                    "Auto-scan deferred: booted " +
+                        "${android.os.SystemClock.elapsedRealtime()}ms ago",
+                )
+                return androidx.work.ListenableWorker.Result.retry()
+            }
             val db = AppDatabase.getInstance(context)
             if (!db.settingsDao().getBool(SettingsKeys.AUTO_SCAN_ENABLED, false)) {
                 // Logged (not silent): otherwise "did auto-scan run?" cannot be
@@ -84,6 +95,8 @@ class FolderAutoScanWorker(
             // dozens of imported folders used to re-read all of its URIs for
             // every folder, which is O(folders x group media) on big libraries.
             val existingByGroup = mutableMapOf<Long, MutableSet<String>>()
+            // 每个分组只查一次「排序」：决定这批新文件的插入顺序（见 GroupRules.orderForImport）。
+            val sortByGroup = mutableMapOf<Long, String?>()
             for (row in paths) {
                 val existing = existingByGroup.getOrPut(row.groupId) {
                     imageDao.getUrisByGroup(row.groupId).toHashSet()
@@ -113,12 +126,22 @@ class FolderAutoScanWorker(
                     // Keep the in-memory set in sync so a second folder of the
                     // same group cannot insert a duplicate URI.
                     newItems.forEach { existing.add(it.uri) }
+                    // 插入顺序跟随分组「排序」：列表是 addedAt DESC, id DESC，
+                    // 同批导入时间戳几乎相同 → 后插入的排前面（视频在前 = 视频最后插）。
+                    val sort = sortByGroup.getOrPut(row.groupId) {
+                        try {
+                            db.wallpaperGroupDao().getGroupById(row.groupId)?.sortOrder
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+                    val ordered = com.wallpaperswitcher.engine.GroupRules.orderForImport(sort, newItems)
                     // One transaction per folder: 10k new files would otherwise
                     // commit 100 separate transactions. Chunking stays (100 rows
                     // per INSERT is under the 999 bound-variable limit of older
                     // SQLite builds), but all chunks commit atomically.
                     db.withTransaction {
-                        newItems.chunked(100).forEach { batch ->
+                        ordered.chunked(100).forEach { batch ->
                             imageDao.insertAll(batch)
                             inserted += batch.size
                         }
@@ -165,6 +188,9 @@ class FolderAutoScanWorker(
 
     companion object {
         private const val TAG = "FolderAutoScanWorker"
+
+        /** 开机后多久内不跑自动扫描（交给下一次退避重试）。 */
+        private const val BOOT_GRACE_MS = 5L * 60 * 1000
         /** Serializes concurrent scans inside this process. */
         private val scanMutex = Mutex()
     }

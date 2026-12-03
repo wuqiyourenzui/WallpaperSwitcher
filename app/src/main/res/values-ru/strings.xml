@@ -48,6 +48,14 @@
     <string name="button_color_white">Белый</string>
     <string name="button_color_black">Чёрный</string>
     <string name="settings_switch_mode">Режим смены</string>
+
+
+
+
+    <string name="settings_recent_no_repeat_off">Выкл.</string>
+    <string name="settings_recent_no_repeat_value">Последние %1$d</string>
+    <string name="settings_recent_no_repeat_hint">Только для режима «случайно»: избегать недавно показанных (перемешивание и порядок и так без повторов)</string>
+    <string name="settings_recent_no_repeat">Не повторять последние N</string>
     <string name="switch_mode_random">Случайно</string>
     <string name="switch_mode_sequential">По порядку</string>
     <string name="switch_mode_shuffle">Перемешивание</string>
@@ -83,6 +91,13 @@
     <string name="settings_usage_access_hint">Нажмите, чтобы разрешить «Доступ к использованию»</string>
     <string name="settings_video_sound">Звук видеообоев</string>
     <string name="settings_video_sound_hint">Звук только когда виден рабочий стол</string>
+    <string name="settings_video_sound_volume">Громкость обоев</string>
+    <string name="settings_video_sound_volume_hint">0–100%: множитель к системной громкости мультимедиа (не громче неё)</string>
+    <string name="settings_video_sound_independent">Независимая громкость</string>
+    <string name="settings_video_sound_independent_hint">Используется поток громкости будильника: клавиши громкости мультимедиа и другие приложения больше не влияют на обои; предел — громкость будильника; при подключённых наушниках звук идёт в наушники</string>
+    <string name="settings_video_sound_alarm_volume">Громкость будильника %1$d/%2$d</string>
+    <string name="settings_video_sound_alarm_open">Открыть настройки звука системы</string>
+    <string name="settings_video_sound_alarm_restore">Прошлая версия могла оставить громкость будильника на максимуме · вернуть на %1$d</string>
     <string name="settings_lock_timer">Смена на блокировке по таймеру</string>
     <string name="settings_lock_timer_hint">Менять только обои экрана блокировки с интервалом ниже</string>
     <string name="settings_lock_interval">Интервал для экрана блокировки</string>
@@ -92,6 +107,12 @@
     <string name="settings_button_alpha">Прозрачность</string>
     <string name="settings_button_alpha_hint" formatted="false">Чем меньше значение, тем прозрачнее (по умолчанию 10%)</string>
     <string name="settings_button_color">Цвет кнопки</string>
+    <string name="settings_button_size">Размер кнопки</string>
+    <string name="settings_button_size_hint" formatted="false">Потяните, чтобы изменить; применяется сразу (48dp по умолчанию)</string>
+    <string name="settings_button_gesture">Жесты</string>
+    <string name="settings_button_gesture_hint" formatted="false">Касание — следующая · двойное касание — предыдущая</string>
+    <string name="floating_previous_ok">Возвращено к предыдущим обоям</string>
+    <string name="floating_previous_none">Предыдущих обоев пока нет</string>
     <string name="button_color_custom">Свой цвет</string>
     <string name="settings_button_text">Текст кнопки</string>
     <string name="settings_button_text_custom">Свой текст</string>
@@ -106,6 +127,9 @@
     <string name="settings_theme_color">Цвет темы</string>
     <string name="theme_color_system">Как в системе</string>
     <string name="settings_section_logs">Журнал работы</string>
+    <string name="settings_section_wallpaper">Обои и переключение</string>
+    <string name="settings_section_media">Медиа и хранилище</string>
+    <string name="settings_section_app">Приложение и вид</string>
     <string name="settings_export_logs">Экспорт журнала</string>
     <string name="settings_export_logs_hint">Сведения об устройстве, настройки и журнал для диагностики</string>
     <string name="action_exporting">Экспорт…</string>
@@ -121,11 +145,15 @@
     <string name="settings_section_power">Расход батареи</string>
     <string name="settings_power_hint">Используются корутины, поэтому расход минимальный.</string>
     <string name="settings_section_about">О приложении</string>
-    <string name="about_version">Смена обоев v1.1</string>
+    <string name="about_version">Смена обоев %1$s</string>
     <string name="about_desc">Лёгкий инструмент автоматической смены обоев с группами и разными режимами.</string>
     <string name="settings_auto_scan_interval">Интервал автопроверки</string>
     <string name="settings_auto_scan_interval_hint">Не чаще ~15 минут, время определяет система</string>
     <string name="action_cancel">Отмена</string>
+    <string name="online_archive_need_password">Архив зашифрован — нужен пароль</string>
+    <string name="online_archive_wrong_password">Неверный пароль, попробуйте снова</string>
+    <string name="online_archive_verifying">Проверка…</string>
+    <string name="online_archive_password_label">Пароль архива</string>
     <string name="action_ok">ОК</string>
     <string name="interval_custom">Своё время</string>
     <string name="interval_seconds_label">Секунды</string>
@@ -229,6 +257,13 @@
     <string name="sort_media_first">Больше файлов</string>
     <string name="sort_name">По имени</string>
     <string name="sort_time">По дате</string>
+    <string name="sort_desc">По убыванию</string>
+    <string name="sort_asc">По возрастанию</string>
+    <string name="sort_by_size">Размер</string>
+    <string name="sort_by_name">Имя</string>
+    <string name="sort_default">По умолчанию</string>
+    <string name="sort_by_time">Время</string>
+    <string name="sort_by_created">Создано</string>
     <string name="state_scanning_folders">Проверка папок…</string>
     <string name="folder_empty_scan">Папки с фото или видео не найдены</string>
     <string name="folder_empty_filter">Подходящих папок нет</string>
@@ -382,6 +417,16 @@
     <string name="group_days_weekdays">Будни</string>
     <!-- Тип медиа для группы -->
     <string name="group_media_label">Медиа</string>
+
+
+
+
+    <string name="group_sort_label">Сортировка</string>
+    <string name="group_sort_newest">Сначала новые</string>
+    <string name="group_sort_oldest">Сначала старые</string>
+    <string name="group_sort_video_first">Сначала видео</string>
+    <string name="group_sort_image_first">Сначала фото</string>
+    <string name="group_sort_hint">Меняет порядок только в этой группе (режим «по порядку» идёт по времени)</string>
     <string name="group_media_both">Изображения и видео</string>
     <string name="group_media_image">Только изображения</string>
     <string name="group_media_video">Только видео</string>
@@ -398,6 +443,9 @@
     <string name="settings_video_play_to_end_repeats">Число проигрываний</string>
     <string name="settings_video_play_to_end_repeats_hint">Сменить после стольких проигрываний клипа (независимо от таймера); ручные переключения срабатывают сразу</string>
     <string name="settings_video_play_to_end_repeats_value">%1$d×</string>
+
+    <string name="settings_video_play_to_end_only_video">Только видео</string>
+    <string name="settings_video_play_to_end_only_video_hint">После ролика переключать только на другое видео/GIF (никогда на фото); если их нет — продолжать текущее</string>
     <string name="settings_video_play_to_end_repeats_input">Число проигрываний (положительное)</string>
     <string name="settings_video_loop">Повтор видео</string>
     <string name="settings_video_loop_hint">Циклическое воспроизведение видеообоев; если выключено — один раз и стоп-кадр</string>
@@ -422,6 +470,7 @@
     <string name="title_subscriptions">Подписки</string>
     <string name="nav_subscriptions">Подписки</string>
     <string name="rss_empty">Подписок нет. Нажмите кнопку ниже или импортируйте источники 阅读 (Legado).</string>
+    <string name="rss_empty_hint">Добавьте источник RSS или веб-страницу, чтобы собирать их изображения и видео в группы</string>
     <string name="rss_add">Добавить подписку</string>
     <string name="rss_import_legado">Импорт источников 阅读 (Legado)</string>
     <string name="rss_delete_title">Удалить подписку</string>
@@ -441,10 +490,10 @@
     <string name="rss_edit_all_fields_hint">Соответствует JSON источника 阅读: пустое значение удаляет поле, нажмите «Сохранить».</string>
     <string name="rss_edit_field_key">Имя поля</string>
     <string name="rss_edit_add_field">Добавить поле</string>
-    <string name="settings_rss_download_dir">Папка загрузок подписок</string>
+    <string name="settings_rss_download_dir">Папка загрузок (подписки + WebDAV)</string>
     <string name="settings_rss_download_dir_default">Приватная папка приложения (по умолчанию, не видна в галерее)</string>
     <string name="settings_rss_download_dir_reset">Сбросить</string>
-    <string name="settings_rss_download_dir_saved">Папка изменена: новые загрузки пойдут туда</string>
+    <string name="settings_rss_download_dir_saved">Папка изменена: новые файлы подписок и WebDAV пойдут туда</string>
     <string name="settings_rss_download_dir_reset_done">Снова приватная папка приложения</string>
     <string name="rss_article">Статья</string>
     <string name="rss_open_in_browser">Открыть в браузере</string>
@@ -668,11 +717,17 @@
     <string name="pick_archive">Архив</string>
     <string name="rss_use_this_video">Использовать это видео</string>
     <string name="online_netdisk_section">Сетевые диски</string>
+    <string name="online_netdisk_group_display">Отображение</string>
+    <string name="online_netdisk_group_account">Учётная запись</string>
+    <string name="online_netdisk_group_connection">Подключение</string>
     <string name="online_netdisk_add">Добавить диск (WebDAV)</string>
     <string name="online_netdisk_none">Диски ещё не добавлены</string>
+    <string name="online_netdisk_empty_hint">Укажите адрес WebDAV (NAS, облако…), чтобы использовать файлы как обои</string>
     <string name="online_netdisk_edit_title">Изменить сетевой диск</string>
     <string name="online_netdisk_name">Название (необязательно)</string>
-    <string name="online_netdisk_url_webdav">URL, напр. http://192.168.1.10:5244/dav</string>
+    <string name="online_netdisk_url_webdav">URL, напр. http:\/\/192.168.1.10:5244\/dav или smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_url_hint">http:\/\/192.168.1.10:5244\/dav или smb:\/\/192.168.1.10\/photos</string>
+    <string name="online_netdisk_address">Адрес</string>
     <string name="online_netdisk_path">Папка, напр. /wallpapers</string>
     <string name="online_netdisk_user">Имя пользователя</string>
     <string name="online_netdisk_password">Пароль (пусто = не менять)</string>
@@ -683,6 +738,10 @@
     <string name="online_netdisk_testing">Проверка…</string>
     <string name="online_netdisk_test_fail">Ошибка подключения: %1$s</string>
     <string name="online_netdisk_browse_hint">Нажмите, чтобы открыть диск и выбрать изображение или видео</string>
+    <string name="online_netdisk_delete_confirm">Удаляются только настройки источника; обои, уже добавленные в группы, остаются.</string>
+    <string name="online_netdisk_delete_title">Удалить этот источник?</string>
+    <string name="online_netdisk_save_failed">Не удалось сохранить, попробуйте ещё раз</string>
+    <string name="online_netdisk_invalid_url">Неверный адрес: для WebDAV — http(s):\/\/, для SMB — smb:\/\/хост\/ресурс</string>
     <string name="online_browse_loading">Чтение папки…</string>
     <string name="online_browse_empty">Здесь нет подходящих изображений или видео</string>
     <string name="online_browse_error">Ошибка чтения: %1$s</string>
@@ -700,7 +759,7 @@
     <string name="online_viewer_downloading">Загрузка для установки обоев…</string>
     <string name="online_viewer_buffering">Буферизация…</string>
     <string name="online_viewer_play_failed">Ошибка воспроизведения: %1$s</string>
-    <string name="online_browse_search">Поиск в этой папке…</string>
+    <string name="online_browse_search">Искать в этой папке и подпапках…</string>
     <string name="online_browse_load_more">Загрузить ещё (осталось %1$d)</string>
     <string name="online_browse_no_match">В этой папке нет совпадений с «%1$s»</string>
     <string name="online_browse_search_deep">Искать в подпапках</string>
@@ -725,11 +784,55 @@
     <string name="online_group_create">Новая группа…</string>
     <string name="online_group_name">Название группы</string>
     <string name="online_group_progress">%1$s / %2$s (%3$d%%)</string>
-    <string name="settings_webdav_download_dir">Папка загрузок WebDAV</string>
-    <string name="settings_webdav_download_dir_default">Папка приложения (по умолчанию)</string>
-    <string name="settings_webdav_download_dir_reset">Сбросить</string>
+    <string name="settings_current_dir">Текущая папка</string>
     <string name="online_viewer_add_to_group_count">Добавить в группу (%1$d)</string>
     <string name="online_browse_added_count">Добавлено: %1$d</string>
     <string name="online_browse_added_partial">Добавлено %1$d, ошибок %2$d</string>
+    <string name="video_fullscreen">На весь экран</string>
+    <string name="video_exit_fullscreen">Выйти из полноэкранного режима</string>
+    <string name="rss_blocked_no_group">Целевой группы нет — сначала выберите или создайте её</string>
+    <string name="online_error_credential_lost">Сохранённый пароль больше не читается (обычно после очистки данных приложения или смены телефона). Введите его заново.</string>
+    <string name="online_browse_folder_count">Папок: %1$d</string>
+    <string name="online_browse_file_count">Файлов: %1$d</string>
+    <string name="online_browse_empty_short">Пустая папка</string>
+    <string name="online_browse_archive_unsupported">Этот формат архива пока не поддерживается (сейчас только zip / cbz)</string>
+    <string name="online_browse_archive_encrypted">Этот архив зашифрован и пока не поддерживается</string>
+    <string name="online_browse_archive_no_media">В архиве нет изображений или видео для показа (многотомный архив или неподдерживаемый формат?)</string>
+    <string name="online_browse_archive_open_first">Сначала откройте архив, затем выберите изображения или видео внутри</string>
+    <string name="online_browse_more">Ещё</string>
+    <string name="online_browse_select_all">Выбрать все</string>
+    <string name="online_browse_select_none">Снять выбор</string>
+    <string name="online_browse_view_switch">Сменить вид</string>
+    <string name="online_browse_view_list">Список</string>
+    <string name="online_browse_view_grid">Сетка</string>
+    <string name="sort_direction">Направление</string>
+    <string name="online_browse_retry">Повторить</string>
+    <string name="online_browse_refresh_failed">Не удалось обновить: проверьте сеть или наличие папки</string>
+    <string name="online_browse_show_hidden">Показывать скрытые</string>
+    <string name="online_netdisk_show_password">Показать пароль</string>
+    <string name="online_netdisk_hide_password">Скрыть пароль</string>
+    <string name="online_netdisk_password_unreadable">Не удалось прочитать сохранённый пароль (смена устройства или очистка данных). Введите его заново</string>
+    <string name="online_browse_search_indexing">Индексация %1$d/%2$d папок…</string>
+    <string name="online_browse_search_results_count">Найдено: %1$d</string>
+    <string name="online_browse_search_empty">Совпадений нет</string>
+    <string name="a11y_service_label">Смена обоев · Активное приложение</string>
+    <string name="a11y_service_desc">Считывает только имя приложения на переднем плане (содержимое экрана не читается), чтобы показывать плавающую кнопку на рабочем столе и скрывать её в других приложениях. Нужно для системных инструментов вроде Scene, HyperIsland и KernelSU.</string>
+    <string name="settings_blur">Размытие</string>
+    <string name="settings_blur_hint">Смягчает обои-изображения (видео не затрагивается; при включении суперразрешение уступает резкости)</string>
+    <string name="settings_blur_strength">Сила размытия</string>
+    <string name="rss_edit_type_api">API изображений</string>
+    <string name="rss_edit_url_api">Эндпоинт</string>
+    <string name="rss_edit_url_api_hint">По одному эндпоинту на строку, например https://t.alcy.cc/json?mp=4; строки, начинающиеся с #, игнорируются</string>
+    <string name="rss_edit_api_categories">Категории</string>
+    <string name="rss_api_category_all">Все %1$d</string>
+    <string name="rss_api_video_item">Видео</string>
+    <string name="rss_edit_limits">Лимиты загрузки (пусто = по умолчанию)</string>
+    <string name="rss_edit_max_per_fetch">Элементов за раз</string>
+    <string name="rss_edit_max_per_fetch_hint">Сколько максимум сохранять за обновление; для API изображений — 32</string>
+    <string name="rss_edit_keep_count">Хранить элементов</string>
+    <string name="rss_edit_keep_count_hint">Максимум на источник, старые удаляются; не меньше лимита за раз</string>
+    <string name="rss_edit_cooldown_minutes">Интервал автообновления (мин)</string>
+    <string name="rss_edit_cooldown_hint">Минимальный интервал автообновления при открытии списка; 0 = без ограничений</string>
+    <string name="rss_edit_limit_none">Без ограничений</string>
 </resources>
 
