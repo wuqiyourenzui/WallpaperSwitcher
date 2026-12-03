@@ -335,6 +335,14 @@ fun GroupDetailScreen(
         if (uris.isNotEmpty()) viewModel.importArchives(groupId, uris)
     }
 
+    // Wallpaper Engine 的 `.mpkg`：系统文件选择器认不出这个后缀，只能放开成
+    // `*/*`，真正的校验在解包那一步（魔数不是 PKGM 就报「打不开」）。
+    val mpkgPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) viewModel.importMpkgs(groupId, uris)
+    }
+
     // Single image picker
     val singleImagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -771,6 +779,11 @@ fun GroupDetailScreen(
             onAddArchives = {
                 showAddDialog = false
                 archivePickerLauncher.launch(ARCHIVE_MIME_TYPES)
+            },
+            // Wallpaper Engine 包：解出包里的主媒体（通常是 mp4）加进分组。
+            onAddMpkgs = {
+                showAddDialog = false
+                mpkgPickerLauncher.launch(arrayOf("*/*"))
             },
             onAddFolder = {
                 showAddDialog = false
@@ -1448,6 +1461,8 @@ fun AddWallpaperDialog(
     onScanFolders: () -> Unit,
     /** 压缩包：可以多选，里面的图片与视频会被解出来加进分组。 */
     onAddArchives: () -> Unit = {},
+    /** Wallpaper Engine 的 `.mpkg`：解出包里的主媒体（视频 / 图片）加进分组。 */
+    onAddMpkgs: () -> Unit = {},
 ) {
     HiAlertDialog(
         onDismissRequest = onDismiss,
@@ -1474,6 +1489,11 @@ fun AddWallpaperDialog(
                     icon = Icons.Outlined.FolderZip,
                     label = stringResource(R.string.pick_archive),
                     onClick = onAddArchives,
+                )
+                AddWallpaperOption(
+                    icon = Icons.Outlined.FolderZip,
+                    label = stringResource(R.string.action_pick_mpkg),
+                    onClick = onAddMpkgs,
                 )
                 AddWallpaperOption(
                     icon = Icons.Outlined.FolderOpen,

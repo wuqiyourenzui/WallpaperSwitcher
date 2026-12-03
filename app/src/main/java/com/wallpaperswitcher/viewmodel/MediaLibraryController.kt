@@ -12,6 +12,7 @@ import com.wallpaperswitcher.engine.ArchiveImport
 import com.wallpaperswitcher.engine.MediaPick
 import com.wallpaperswitcher.engine.MediaScanner
 import com.wallpaperswitcher.engine.MediaTypes
+import com.wallpaperswitcher.engine.MpkgImport
 import com.wallpaperswitcher.engine.ScannedFolder
 import com.wallpaperswitcher.engine.clearMediaCursors
 import com.wallpaperswitcher.service.WallpaperSwitchService
@@ -301,6 +302,80 @@ internal class MediaLibraryController(
             } catch (e: Exception) {
                 AppLog.e(tag, "archive import failed", e)
                 onToast(str(R.string.toast_archive_failed, e.message.orEmpty()))
+            }
+        }
+    }
+
+    /**
+     * 「添加壁纸 → Wallpaper Engine 包」：把 `.mpkg` 里的主媒体解出来加进分组。
+     *
+     * 和压缩包导入走同一条落地路径（同样去重、同样 `files/archives/` 目录、
+     * 同样的 mediaType 判定），只是解包器换成 [MpkgImport]。包里的东西动辄
+     * 几百 MB 到几 GB，所以体积上限在**写盘前**就按声明值拦掉，而不是先写再说。
+     */
+    fun importMpkgs(groupId: Long, packageUris: List<Uri>) {
+        if (packageUris.isEmpty()) return
+        importArchiveJob?.cancel()
+        importArchiveJob = scope.launch {
+            try {
+                if (groupDao.getGroupById(groupId) == null) return@launch
+                onToast(str(R.string.toast_mpkg_reading, packageUris.size))
+                var added = 0
+                var failed = 0
+                withContext(Dispatchers.IO) {
+                    val root = java.io.File(app.filesDir, ARCHIVE_DIR)
+                    // 去重口径与 addImages / 压缩包导入一致：同一路径不重复入库。
+                    val known = try {
+                        imageDao.getUrisByGroup(groupId).toHashSet()
+                    } catch (_: Exception) {
+                        HashSet<String>()
+                    }
+                    val collected = ArrayList<WallpaperImage>()
+                    for (uri in packageUris) {
+                        if (!isActive) break
+                        val result = MpkgImport.extract(
+                            open = {
+                                app.contentResolver.openInputStream(uri)
+                                    ?: throw java.io.IOException("openInputStream returned null")
+                            },
+                            rootDir = root,
+                        )
+                        val file = result.file
+                        if (file == null) {
+                            failed++
+                            AppLog.w(tag, "mpkg skipped: ${result.error.orEmpty()}")
+                            continue
+                        }
+                        val uriStr = "file://${file.absolutePath}"
+                        if (!known.add(uriStr)) {
+                            // 同一个包再导入一次：解出来的副本没人引用，删掉。
+                            file.delete()
+                            continue
+                        }
+                        collected += WallpaperImage(
+                            groupId = groupId,
+                            uri = uriStr,
+                            displayName = result.name.ifBlank { file.name },
+                            mediaType = result.mediaType ?: MediaTypes.fromName(file.name),
+                        )
+                        added++
+                    }
+                    if (collected.isNotEmpty()) {
+                        collected.chunked(100).forEach { chunk -> imageDao.insertAll(chunk) }
+                    }
+                }
+                if (added > 0) {
+                    onLibraryChanged(groupId)
+                    WallpaperSwitchEnginePoke()
+                    onToast(str(R.string.toast_mpkg_added, added, failed))
+                } else {
+                    onToast(str(R.string.toast_mpkg_nothing))
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e(tag, "mpkg import failed", e)
+                onToast(str(R.string.toast_mpkg_failed, e.message.orEmpty()))
             }
         }
     }

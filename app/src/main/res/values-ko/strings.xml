@@ -816,5 +816,10 @@
     <string name="rss_edit_cooldown_minutes">자동 새로고침 간격(분)</string>
     <string name="rss_edit_cooldown_hint">목록을 열 때 자동 새로고침의 최소 간격. 0 = 제한 없음</string>
     <string name="rss_edit_limit_none">제한 없음</string>
+    <string name="action_pick_mpkg">Wallpaper Engine 패키지(.mpkg)</string>
+    <string name="toast_mpkg_reading">압축 해제 중: %1$d개</string>
+    <string name="toast_mpkg_added">mpkg에서 %1$d개 추가됨(실패 %2$d개)</string>
+    <string name="toast_mpkg_nothing">이 패키지에는 사용할 수 있는 이미지나 동영상이 없습니다</string>
+    <string name="toast_mpkg_failed">mpkg 가져오기 실패: %1$s</string>
 </resources>
 

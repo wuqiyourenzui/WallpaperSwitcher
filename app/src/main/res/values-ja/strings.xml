@@ -816,5 +816,10 @@
     <string name="rss_edit_cooldown_minutes">自動更新の間隔（分）</string>
     <string name="rss_edit_cooldown_hint">リストを開いたときの自動更新の最小間隔。0 = 制限なし</string>
     <string name="rss_edit_limit_none">制限なし</string>
+    <string name="action_pick_mpkg">Wallpaper Engine パッケージ（.mpkg）</string>
+    <string name="toast_mpkg_reading">展開中：%1$d 件</string>
+    <string name="toast_mpkg_added">mpkg から %1$d 件追加しました（失敗 %2$d 件）</string>
+    <string name="toast_mpkg_nothing">これらのパッケージに使える画像・動画はありません</string>
+    <string name="toast_mpkg_failed">mpkg の読み込みに失敗しました：%1$s</string>
 </resources>
 

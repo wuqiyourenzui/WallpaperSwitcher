@@ -16,10 +16,22 @@
 ### 📁 壁纸来源
 - 添加单张图片、批量选择多张图片、添加整个文件夹（自动扫描）
 - **压缩包导入**：zip／cbz 直接解出图片／视频（支持 ZipCrypto，边解边入库）
+- **Wallpaper Engine 包**：`.mpkg` 直接导入，按包内 `project.json` 取主媒体（通常是 mp4 视频）
 - **WebDAV 网盘**：填地址 + 账号，进目录浏览、勾选批量下载
 - **SMB 网上邻居**（`smb://主机/共享名`）：浏览、缩略图、**视频在线播放**（不用先整段下载）
 - **订阅源**：RSS 2.0／Atom／RDF、JSON Feed、阅读（Legado）规则源、图片 API 源
 - 支持 JPG／PNG／WebP／BMP／GIF／MP4／MKV／WebM 等
+
+### 📦 Wallpaper Engine 包（.mpkg）
+- 分组 → 「添加壁纸」→「Wallpaper Engine 包（.mpkg）」，可以多选
+- 容器结构（拿真实包逐字节核对过，不是照文档猜的）：
+  `u32 magicLen + "PKGM"+版本号 + u32 count + count×(nameLen, name, offset, size) + payload`，
+  其中 **offset 是相对 payload 起点**，payload 紧接在表后
+- 取哪个文件：优先 `project.json` 的 `file` 字段，没有就取「体积最大的媒体条目」；
+  包里常带 `preview.gif`，不会被误当成主媒体
+- 三条硬边界：声明体积超过上限时**写盘前**就拒；条目名只取 basename（`../` 出不去）；
+  表区上限 64 KiB，被撑爆的包头直接判非法
+- 解出来的文件和压缩包导入落在同一处（`files/archives/`），去重、清理规则完全一样
 
 ### 📂 分组管理
 - 自定义壁纸分组（图片、视频、GIF 可混合存放）
@@ -184,8 +196,13 @@ Gradle 拿到 5xx 就整轮失败，会误报成 "plugin ... was not found"）�
 
 ### 测试
 
-`app/src/test` 覆盖三类最容易回归的东西：引擎几何／旋转、JPEG 缓存与清理、订阅解析
-（RSS/Atom/JSON Feed/图片 API）。跑法是普通的 JVM 单测，不需要设备。
+`app/src/test` 覆盖最容易回归的几块：引擎几何／旋转、JPEG 缓存与清理、订阅解析
+（RSS/Atom/JSON Feed/图片 API）、`.mpkg` 解包（表解析／越界／超大／怪名字）。
+跑法是普通的 JVM 单测，不需要设备。
+
+真包回归：`MpkgImportTest` 里那条「real sample」用例只在样本文件存在时运行，
+`MPKG_FULL=1 sh build.sh :app:testDebugUnitTest --tests "*MpkgImportTest*"` 会额外把
+198 MB 视频整条解出来核对字节数。
 
 ## 权限说明
 

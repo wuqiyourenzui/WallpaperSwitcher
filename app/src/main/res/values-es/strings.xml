@@ -823,5 +823,10 @@
     <string name="rss_edit_cooldown_minutes">Intervalo de actualización (minutos)</string>
     <string name="rss_edit_cooldown_hint">Mínimo entre actualizaciones automáticas al abrir la lista; 0 = sin límite</string>
     <string name="rss_edit_limit_none">Sin límite</string>
+    <string name="action_pick_mpkg">Paquete de Wallpaper Engine (.mpkg)</string>
+    <string name="toast_mpkg_reading">Desempaquetando %1$d paquete(s)…</string>
+    <string name="toast_mpkg_added">Añadidos %1$d elemento(s) desde mpkg (%2$d fallidos)</string>
+    <string name="toast_mpkg_nothing">Estos paquetes no tienen imágenes ni vídeos utilizables</string>
+    <string name="toast_mpkg_failed">Error al importar mpkg: %1$s</string>
 </resources>
 

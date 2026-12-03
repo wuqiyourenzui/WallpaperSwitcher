@@ -3370,6 +3370,10 @@ class WallpaperViewModel(app: Application) : AndroidViewModel(app) {
     fun importArchives(groupId: Long, archiveUris: List<Uri>) =
         mediaLibrary.importArchives(groupId, archiveUris)
 
+    /** 「添加壁纸 → Wallpaper Engine 包」：解出 .mpkg 里的主媒体并加进分组。 */
+    fun importMpkgs(groupId: Long, packageUris: List<Uri>) =
+        mediaLibrary.importMpkgs(groupId, packageUris)
+
     fun deleteImage(image: WallpaperImage) = mediaLibrary.deleteImage(image)
 
     fun deleteImages(images: List<WallpaperImage>) = mediaLibrary.deleteImages(images)

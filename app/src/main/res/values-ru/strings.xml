@@ -834,5 +834,10 @@
     <string name="rss_edit_cooldown_minutes">Интервал автообновления (мин)</string>
     <string name="rss_edit_cooldown_hint">Минимальный интервал автообновления при открытии списка; 0 = без ограничений</string>
     <string name="rss_edit_limit_none">Без ограничений</string>
+    <string name="action_pick_mpkg">Пакет Wallpaper Engine (.mpkg)</string>
+    <string name="toast_mpkg_reading">Распаковка: %1$d</string>
+    <string name="toast_mpkg_added">Добавлено %1$d из mpkg (ошибок: %2$d)</string>
+    <string name="toast_mpkg_nothing">В этих пакетах нет пригодных изображений или видео</string>
+    <string name="toast_mpkg_failed">Не удалось импортировать mpkg: %1$s</string>
 </resources>
 

@@ -849,5 +849,10 @@
     <string name="rss_edit_cooldown_minutes">Auto-refresh interval (minutes)</string>
     <string name="rss_edit_cooldown_hint">Minimum gap between automatic refreshes when opening the list; 0 = no limit</string>
     <string name="rss_edit_limit_none">No limit</string>
+    <string name="action_pick_mpkg">Wallpaper Engine package (.mpkg)</string>
+    <string name="toast_mpkg_reading">Unpacking %1$d package(s)…</string>
+    <string name="toast_mpkg_added">Added %1$d item(s) from mpkg (%2$d failed)</string>
+    <string name="toast_mpkg_nothing">These packages contain no usable image or video</string>
+    <string name="toast_mpkg_failed">mpkg import failed: %1$s</string>
 </resources>
 

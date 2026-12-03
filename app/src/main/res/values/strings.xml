@@ -826,5 +826,10 @@
     <string name="rss_edit_cooldown_minutes">自动刷新间隔（分钟）</string>
     <string name="rss_edit_cooldown_hint">进入列表时自动刷新的最小间隔；0 表示不限制</string>
     <string name="rss_edit_limit_none">不限制</string>
+    <string name="action_pick_mpkg">Wallpaper Engine 包（.mpkg）</string>
+    <string name="toast_mpkg_reading">正在解包：%1$d 个</string>
+    <string name="toast_mpkg_added">已从 mpkg 添加 %1$d 项（%2$d 个失败）</string>
+    <string name="toast_mpkg_nothing">这些包里没有可用的图片或视频</string>
+    <string name="toast_mpkg_failed">mpkg 导入失败：%1$s</string>
 </resources>
 
