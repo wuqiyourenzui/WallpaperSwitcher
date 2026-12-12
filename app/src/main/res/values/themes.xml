@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.WallpaperSwitcher" parent="android:Theme.Material.Light.NoActionBar" />
+
+    <!--
+      mpkg 烘焙页：用户不该看见它。
+
+      烘焙必须在「可见窗口」里跑（WebView 只有被合成才会真正出帧，PixelCopy 才抓得到；
+      早先用后台启动的普通 Activity，被系统当后台启动拦掉、页面不合成，成片是全黑的
+      93 KB）。所以这里保留窗口，但把它做成：透明、无标题、无动画、不可触摸、
+      窗口透明度 0.01 —— 内容照样合成，用户肉眼看不到，前台仍是原来的分组列表。
+    -->
+    <style name="Theme.WallpaperSwitcher.Invisible">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:colorBackgroundCacheHint">@null</item>
+    </style>
+</resources>

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+        LSPosed 模块：不做任何 UI，只在 com.miui.home 进程里 hook framework 层，
+        把「桌面进来了 / 桌面离开了」变成一次广播，供壁纸 App 精确控制悬浮按钮。
+    -->
+    <application
+        android:allowBackup="false"
+        android:label="壁纸切换桌面钩子">
+
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="澎湃 OS4 的桌面是 Flutter 重写的：壁纸层收不到触摸、前台包名判定有延迟。本模块在桌面进程里 hook Activity 生命周期，为壁纸 App 提供精确的进入/离开信号。" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:value="com.miui.home" />
+    </application>
+</manifest>
