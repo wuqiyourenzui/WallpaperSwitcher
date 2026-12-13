@@ -640,6 +640,8 @@
     <string name="storage_webdav_cleared">已清理 %1$d 个缓存文件，释放 %2$s</string>
     <string name="storage_webdav_none">暂无浏览缓存</string>
     <string name="storage_files">%1$d 个文件</string>
+    <string name="storage_dir_shared">分享导入</string>
+    <string name="storage_dir_nn">超分残留</string>
     <string name="storage_orphan_hint">其中 %1$s 已没有引用（删掉图片/换源后留下的文件），可以清理</string>
     <string name="storage_nothing_orphan">没有可清理的残留文件</string>
     <string name="storage_clean">清理残留文件</string>

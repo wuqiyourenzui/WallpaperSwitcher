@@ -13,8 +13,8 @@ android {
         applicationId = "com.wallpaperswitcher"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
         // 帧耗时诊断（FrameJank）：release 默认关闭；要测帧时用
         //   sh build.sh assembleRelease -PframeJank=true
         // 之前它绑的是 BuildConfig.DEBUG，而 BuildConfig.DEBUG 就是 debuggable 标志，

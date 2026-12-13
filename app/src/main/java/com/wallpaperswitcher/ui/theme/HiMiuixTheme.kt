@@ -32,8 +32,18 @@ fun HiMiuixTheme(
     //     不接这一档时，没手选颜色的用户会看到"页面暖色、Miuix 按钮是默认蓝"；
     //  3) Miuix 自己的默认色（accent 为 null 时）。
     val customAccent = accentHex.takeIf { it.isNotBlank() }?.let { parseHexColor(it) }
-    val accent = customAccent
+    // 主色统一提亮一档：Miuix 的开关轨道、选中芯片、实心按钮都吃这个 primary，
+    // 直接用它时暖色主题下会是很深的一块棕（用户反馈偏深）。
+    // 提亮比例与 hiAccentFill() 保持一致（浅 32% / 深 14%）。
+    val rawAccent = customAccent
         ?: androidx.compose.material3.MaterialTheme.colorScheme.primary
+    val accent = rawAccent?.let {
+        androidx.compose.ui.graphics.lerp(
+            it,
+            androidx.compose.ui.graphics.Color.White,
+            if (darkTheme) 0.14f else 0.32f,
+        )
+    }
     val colors = if (accent == null) {
         if (darkTheme) darkColorScheme() else lightColorScheme()
     } else {

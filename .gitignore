@@ -50,3 +50,6 @@ classes.dex
 # --- 签名密钥：绝不入库。这是应用自己的签名，公开后任何人都能给同名包签更新 ---
 /tools/*.keystore
 /tools/*.jks
+
+# 本地构建产物：smbj 补丁的中间 jar（1.2MB，可由 patch_smbj_events.py 重新生成）
+tools/smbj/backup/

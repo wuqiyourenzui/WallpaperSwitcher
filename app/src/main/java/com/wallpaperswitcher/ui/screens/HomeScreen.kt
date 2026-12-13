@@ -666,24 +666,22 @@ private fun ServiceControlCard(
         animationSpec = HiMotion.enter(),
         label = "serviceActive",
     )
+    // 与其它卡片同一套渐变端点（hiCardGradientColors），再叠「运行中」的状态色：
+    // 运行中偏 secondaryContainer，两端仍然保留明暗差，所以卡面有明确的光照方向。
+    val (cardTop, cardBottom) = com.wallpaperswitcher.ui.theme.hiCardGradientColors(elevated = true)
+    // 叠加权重降到 0.6：整张卡保持"浅色卡"的观感，状态只体现在一点点偏色上
+    // （用户反馈这张卡原来太深）。
+    val stateWeight = active * 0.6f
     val runningStart = MaterialTheme.colorScheme.secondaryContainer
     val runningEnd = lerp(
         MaterialTheme.colorScheme.secondaryContainer,
         MaterialTheme.colorScheme.primary,
-        0.25f,
+        0.28f,
     )
     val background = Brush.linearGradient(
         listOf(
-            lerp(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
-                runningStart,
-                active,
-            ),
-            lerp(
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                runningEnd,
-                active,
-            ),
+            lerp(cardTop, runningStart, stateWeight),
+            lerp(cardBottom, runningEnd, stateWeight),
         )
     )
     // 这一层的底色由里面的 Box 画（渐变状态色），卡片本身透明。
@@ -937,8 +935,8 @@ private fun GroupCard(
     // 生成新实例，combinedClickable 的节点参数被判"变了"而重建（按压反馈会断一下）。
     val onClick = remember(group.id, onOpen) { { onOpen(group.id) } }
     val onLongClick = remember(group.id, onLongPress) { { onLongPress(group.id) } }
-    // Miuix Card：MIUI 那种圆角纯色卡片（无阴影、无描边），状态靠底色区分。
-    top.yukonga.miuix.kmp.basic.Card(
+    // 渐变卡片：Miuix Card 只吃单色，这里改成自绘 Box + hiCardBrush()。
+    androidx.compose.foundation.layout.Box(
         modifier = modifier
             .fillMaxWidth()
             // Long-press is the usual way into a multi-select list; a plain tap
@@ -951,16 +949,29 @@ private fun GroupCard(
                 onClick = onClick,
                 onLongClick = onLongClick,
             ),
-        cornerRadius = com.wallpaperswitcher.ui.theme.HiDims.CardCorner,
-        color = when {
-            isSelected -> top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.primaryContainer
-                .copy(alpha = 0.45f)
-            group.isEnabled -> top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surface
-            else -> top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surfaceVariant.copy(
-                alpha = 0.55f
-            )
-        },
     ) {
+        // 底色：选中走主题色系渐变，启用/停用都走 hiCardBrush，靠 alpha 区分层次。
+        val scheme = MaterialTheme.colorScheme
+        val brush = when {
+            isSelected -> androidx.compose.ui.graphics.Brush.linearGradient(
+                listOf(
+                    scheme.primaryContainer.copy(alpha = 0.75f),
+                    scheme.primaryContainer.copy(alpha = 0.45f),
+                )
+            )
+            group.isEnabled -> com.wallpaperswitcher.ui.theme.hiCardBrush()
+            else -> com.wallpaperswitcher.ui.theme.hiCardBrush()
+        }
+        val shape = androidx.compose.foundation.shape.RoundedCornerShape(
+            com.wallpaperswitcher.ui.theme.HiDims.CardCorner
+        )
+        // 背景 + 内容一起画在圆角裁剪里
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(brush),
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1055,9 +1066,11 @@ private fun GroupCard(
             } else {
                 Switch(
                     checked = group.isEnabled,
-                    onCheckedChange = { onToggleEnabled(group.id, it) }
+                    onCheckedChange = { onToggleEnabled(group.id, it) },
+                    colors = com.wallpaperswitcher.ui.theme.hiSwitchColors(),
                 )
             }
+        }
         }
     }
 }

@@ -527,14 +527,14 @@ fun RssSourceEditScreen(
                             stringResource(R.string.rss_edit_enabled),
                             modifier = Modifier.weight(1f)
                         )
-                        Switch(checked = enabled, onCheckedChange = { enabled = it })
+                        Switch(checked = enabled, onCheckedChange = { enabled = it }, colors = com.wallpaperswitcher.ui.theme.hiSwitchColors())
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             stringResource(R.string.rss_edit_cookie_jar),
                             modifier = Modifier.weight(1f)
                         )
-                        Switch(checked = cookieJar, onCheckedChange = { cookieJar = it })
+                        Switch(checked = cookieJar, onCheckedChange = { cookieJar = it }, colors = com.wallpaperswitcher.ui.theme.hiSwitchColors())
                     }
                     Divider()
                     for (key in RssSourceEditor.TAB_BASE_FIELDS) {
@@ -592,6 +592,7 @@ fun RssSourceEditScreen(
                                 modifier = Modifier.weight(1f)
                             )
                             Switch(
+                            colors = com.wallpaperswitcher.ui.theme.hiSwitchColors(),
                                 checked = fields[key].orEmpty()
                                     .equals("true", ignoreCase = true),
                                 onCheckedChange = { fields[key] = if (it) "true" else "false" }
@@ -664,7 +665,7 @@ fun RssSourceEditScreen(
                     stringResource(R.string.rss_edit_raw_mode),
                     modifier = Modifier.weight(1f)
                 )
-                Switch(checked = rawMode, onCheckedChange = { rawMode = it })
+                Switch(checked = rawMode, onCheckedChange = { rawMode = it }, colors = com.wallpaperswitcher.ui.theme.hiSwitchColors())
             }
             if (rawMode) {
                 OutlinedTextField(

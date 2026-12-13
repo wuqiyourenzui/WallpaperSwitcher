@@ -457,15 +457,24 @@ private fun RssSourceCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner))
+            .background(
+                if (isSelected) {
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        )
+                    )
+                } else {
+                    com.wallpaperswitcher.ui.theme.hiCardBrush()
+                }
+            )
             .combinedClickable(onClick = open, onLongClick = longClick),
         shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) {
-                MaterialTheme.colorScheme.secondaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-            }
+            containerColor = Color.Transparent
         )
     ) {
         Column(
@@ -594,8 +603,16 @@ private fun RssSourceTile(
             .fillMaxWidth()
             .clip(shape)
             .background(
-                if (isSelected) MaterialTheme.colorScheme.secondaryContainer
-                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                if (isSelected) {
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        )
+                    )
+                } else {
+                    com.wallpaperswitcher.ui.theme.hiCardBrush()
+                }
             )
             .then(
                 if (isSelected) Modifier.border(2.dp, LocalAccentColor.current, shape)
@@ -1500,11 +1517,15 @@ private fun RssArticleCell(
         imageRequest(context, coverUrl, null, headers)
     }
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner))
+            .background(com.wallpaperswitcher.ui.theme.hiCardBrush())
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            containerColor = Color.Transparent
         )
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1601,11 +1622,15 @@ private fun RssArticleRow(
         imageRequest(context, rowCoverUrl, null, headers)
     }
     Card(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner))
+            .background(com.wallpaperswitcher.ui.theme.hiCardBrush())
+            .clickable(onClick = onClick),
         shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            containerColor = Color.Transparent
         )
     ) {
         Row(
@@ -2092,7 +2117,7 @@ private fun RssPickerTile(
             // 0.75 → 0.8：格子略矮一点，同样的高度能多显示一行。
             .aspectRatio(0.8f)
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(hiCardColor())
             .then(
                 if (selected) Modifier.border(
                     2.5.dp,
@@ -2109,7 +2134,7 @@ private fun RssPickerTile(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(hiCardColor()),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

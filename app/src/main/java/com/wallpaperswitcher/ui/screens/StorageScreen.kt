@@ -5,6 +5,7 @@ import com.wallpaperswitcher.ui.theme.HiAlertDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +18,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.DataUsage
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wallpaperswitcher.R
 import com.wallpaperswitcher.ui.theme.HiCard
@@ -277,12 +278,6 @@ fun StorageScreen(
         color = MaterialTheme.colorScheme.background,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            StorageHeader(
-                busy = busy,
-                onBack = onBack,
-                onRefresh = { if (!busy) scanToken++ },
-            )
-
             if (!loaded) {
                 HiLoadingState(
                     text = stringResource(R.string.storage_scanning),
@@ -308,6 +303,7 @@ fun StorageScreen(
                     onDedupe = onDedupe,
                     browseCleared = browseCleared,
                     onBrowseClear = onBrowseClear,
+                    onRefresh = { if (!busy) scanToken++ },
                 )
             }
         }
@@ -350,57 +346,6 @@ fun StorageScreen(
     }
 }
 
-/**
- * 顶部只有返回箭头 + 右端的「重新统计」。
- *
- * 标题不在这里重复：外层 Scaffold 的 TopAppBar 已经按 `Screen.Storage` 显示
- * [R.string.storage_title]（和 RecentScreen 一样）。
- * 忙碌时那个位置换成一句话，否则几百个文件的目录遍历期间按钮看着像"点了没反应"。
- */
-@Composable
-private fun StorageHeader(
-    busy: Boolean,
-    onBack: () -> Unit,
-    onRefresh: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                contentDescription = stringResource(R.string.action_back),
-            )
-        }
-        Spacer(modifier = Modifier.weight(1f))
-        if (busy) {
-            HiLoadingHint(
-                text = stringResource(R.string.storage_scanning),
-                iconSize = 14.dp,
-            )
-        } else {
-            TextButton(onClick = onRefresh) {
-                Icon(
-                    imageVector = Icons.Outlined.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(text = stringResource(R.string.storage_refresh))
-            }
-        }
-    }
-}
-
-/**
- * 总览卡 + 订阅源下载分项卡 + 清理卡。
- *
- * 用可滚动 `Column` 而不是 LazyColumn：这里固定就三项，没有长列表的回收问题，
- * 而且整页高度很小（滚动只为"大字体 + 横屏"留余地）。
- */
 @Composable
 private fun StorageContent(
     usage: StorageUsage,
@@ -419,6 +364,7 @@ private fun StorageContent(
     onDedupe: () -> Unit,
     browseCleared: StorageCleanResult?,
     onBrowseClear: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -432,19 +378,10 @@ private fun StorageContent(
             ),
         verticalArrangement = Arrangement.spacedBy(HiDims.CardSpacing),
     ) {
-        StorageTotalCard(usage = usage)
-        // 「在线壁纸下载」那一栏不回来：在线壁纸功能已经删除，这一页只统计应用
-        // 自己的下载（订阅源）。早期在线下载残留仍在总量里，会被下面的「清理
-        // 残留文件」当成孤儿清掉，所以总量可能大于这一栏 —— 这正是要分项的原因。
-        StorageDirCard(
-            name = stringResource(R.string.storage_rss),
-            icon = Icons.Outlined.RssFeed,
-            dir = usage.rss,
-        )
-        StorageWebDavCard(
-            download = usage.online,
-            browse = usage.onlineBrowse,
+        StorageOverviewCard(
+            usage = usage,
             busy = busy,
+            onRefresh = onRefresh,
             cleared = browseCleared,
             onClear = onBrowseClear,
         )
@@ -471,122 +408,19 @@ private fun StorageContent(
     }
 }
 
-/** 总览：`storage_total`（总占用，人类可读）+ 一行 `storage_files`（文件数）。 */
-@Composable
-private fun StorageTotalCard(usage: StorageUsage) {
-    val accent = hiAccent()
-    HiCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = HiDims.RowHorizontal, vertical = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.SdStorage,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(26.dp),
-            )
-            Spacer(modifier = Modifier.width(HiDims.IconGap))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(
-                        R.string.storage_total,
-                        formatStorageBytes(usage.totalBytes),
-                    ),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.storage_files, usage.totalFiles),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
 /**
- * 一张分项卡（订阅源下载）：名称 + 文件数，右侧是大小。
+ * 存储总览：一张卡承载全部数字。
  *
- * 单独立卡而不是并进总览：总量里还可能有 `files/online` 的历史残留，分开显示才对得上
- * "钱花在哪"，也让订阅源这一栏的数字就是 `files/rss` 本身。
+ * 以前是「总占用 / 订阅源下载 / 网盘」三张独立卡片，信息重复（三张都在报同一批字节）
+ * 且每张卡片底部还有自己的说明，整页看着碎。现在合并成一张：
+ * 顶部是总占用与文件数（唯一的一处大字），下面按目录分行列出明细，
+ * 网盘目录缓存的清理入口直接挂在该行下方，说明文字收在卡末。
  */
 @Composable
-private fun StorageDirCard(
-    name: String,
-    icon: ImageVector,
-    dir: StorageDirUsage,
-) {
-    val accent = hiAccent()
-    HiCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = HiDims.RowHorizontal, vertical = HiDims.RowVertical),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accent,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(modifier = Modifier.width(HiDims.IconGap))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = stringResource(R.string.storage_files, dir.files),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = formatStorageBytes(dir.bytes),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = accent,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-/**
- * 「可清理」块。
- *
- * 数字来源是 [WallpaperViewModel.measureOrphanMedia]（只统计不删除），所以进页面就能
- * 说清"其中 X 已没有引用"，而**不是**拿目录总占用冒充孤儿量 —— 那两件事差着一个数量级
- * （实测 280MB 里只有一部分是孤儿），说错了用户会觉得清理在骗人。
- *
- * 没有残留时按钮是禁用的（`enabled = hasOrphans`）：让"能不能点"本身就是答案。
- */
-/**
- * 网盘（WebDAV / 网上邻居）分区：已下载的媒体 + 目录浏览缓存。
- *
- * 合成一张卡是因为两件事同源但清理语义完全不同：
- *  - 下载的媒体是壁纸本体，删了等于丢壁纸（走上面「清理残留文件」那条路）；
- *  - 浏览缓存是纯加速数据，删掉只是下次进目录要重新联网拉列表，所以给独立按钮。
- *
- * 缓存量为 0 时按钮不出现，位置显示「暂无」或上次清理结果 —— 让「能不能点」
- * 本身就是答案，避免用户点了没反应。
- */
-@Composable
-private fun StorageWebDavCard(
-    download: StorageDirUsage,
-    browse: StorageDirUsage,
+private fun StorageOverviewCard(
+    usage: StorageUsage,
     busy: Boolean,
+    onRefresh: () -> Unit,
     cleared: StorageCleanResult?,
     onClear: () -> Unit,
 ) {
@@ -597,75 +431,147 @@ private fun StorageWebDavCard(
                 .fillMaxWidth()
                 .padding(horizontal = HiDims.RowHorizontal, vertical = HiDims.RowVertical),
         ) {
+            // 总占用：唯一的视觉重点
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
-                    imageVector = Icons.Outlined.CloudDownload,
+                    imageVector = Icons.Outlined.SdStorage,
                     contentDescription = null,
                     tint = accent,
-                    modifier = Modifier.size(24.dp),
+                    modifier = Modifier.size(26.dp),
                 )
                 Spacer(modifier = Modifier.width(HiDims.IconGap))
-                Text(
-                    text = stringResource(R.string.storage_webdav_title),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(
+                            R.string.storage_total,
+                            formatStorageBytes(usage.totalBytes),
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.storage_files, usage.totalFiles),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                // 重新统计：跟着数字走，不再单独占一行（那一行删掉后顶部会空一块）
+                androidx.compose.material3.IconButton(
+                    onClick = onRefresh,
+                    enabled = !busy,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    if (busy) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = accent,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = stringResource(R.string.storage_refresh),
+                            tint = accent,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 明细：订阅源下载 / 网盘下载 / 网盘目录缓存
+            StorageUsageRow(
+                label = stringResource(R.string.storage_rss),
+                files = usage.rss.files,
+                bytes = usage.rss.bytes,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            StorageUsageRow(
+                label = stringResource(R.string.storage_webdav_download),
+                files = usage.online.files,
+                bytes = usage.online.bytes,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            StorageUsageRow(
+                label = stringResource(R.string.storage_webdav_browse),
+                files = usage.onlineBrowse.files,
+                bytes = usage.onlineBrowse.bytes,
+            )
+
+            // 非空的其它目录才列出来（分享导入 / 超分残留），为 0 时不占地方
+            if (usage.shared.files > 0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                StorageUsageRow(
+                    label = stringResource(R.string.storage_dir_shared),
+                    files = usage.shared.files,
+                    bytes = usage.shared.bytes,
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            StorageWebDavRow(
-                label = stringResource(R.string.storage_webdav_download),
-                dir = download,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            StorageWebDavRow(
-                label = stringResource(R.string.storage_webdav_browse),
-                dir = browse,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = stringResource(R.string.storage_webdav_browse_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            if (!busy && browse.files > 0) {
-                FilledTonalButton(onClick = onClear) {
-                    Text(text = stringResource(R.string.storage_webdav_clear))
-                }
-            } else {
-                val note = if (cleared != null && cleared.files > 0) {
-                    stringResource(
-                        R.string.storage_webdav_cleared,
-                        cleared.files,
-                        formatStorageBytes(cleared.bytes),
-                    )
-                } else {
-                    stringResource(R.string.storage_webdav_none)
-                }
-                Text(
-                    text = note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (usage.nn.files > 0) {
+                Spacer(modifier = Modifier.height(8.dp))
+                StorageUsageRow(
+                    label = stringResource(R.string.storage_dir_nn),
+                    files = usage.nn.files,
+                    bytes = usage.nn.bytes,
                 )
+            }
+
+            // 缓存清理入口：有缓存才给按钮，清理过就显示结果，否则一句话说明没有
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = when {
+                        cleared != null && cleared.files > 0 -> stringResource(
+                            R.string.storage_webdav_cleared,
+                            cleared.files,
+                            formatStorageBytes(cleared.bytes),
+                        )
+                        usage.onlineBrowse.files > 0 -> stringResource(R.string.storage_webdav_browse_hint)
+                        else -> stringResource(R.string.storage_webdav_none)
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 17.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!busy && usage.onlineBrowse.files > 0) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = onClear,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.storage_webdav_clear),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
             }
         }
     }
 }
 
-/** 一行「名字 …… N 个文件 · X MB」。 */
+/** 明细行：左侧名称，右侧「N 个 · 体积」。 */
 @Composable
-private fun StorageWebDavRow(label: String, dir: StorageDirUsage) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun StorageUsageRow(label: String, files: Int, bytes: Long) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f),
         )
         Text(
-            text = stringResource(R.string.storage_files, dir.files) + " · " + formatStorageBytes(dir.bytes),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            text = stringResource(R.string.storage_files, files) + " · " + formatStorageBytes(bytes),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
     }

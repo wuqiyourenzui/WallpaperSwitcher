@@ -821,6 +821,14 @@ fun WallpaperSwitcherApp(
                         targetState is Screen.SubscriptionArticles ||
                             initialState is Screen.SubscriptionArticles ->
                             EnterTransition.None to ExitTransition.None
+                        // 订阅的其它子页（登录 / 源设置）：**同样直接替换**。
+                        // 这两页进入时会立刻起网络请求拉源信息，动画期间新旧两页叠着
+                        // 加一次加载态闪动，观感比"没有动画"更差。
+                        targetState is Screen.RssLogin ||
+                            initialState is Screen.RssLogin ||
+                            targetState is Screen.RssSourceEdit ||
+                            initialState is Screen.RssSourceEdit ->
+                            EnterTransition.None to ExitTransition.None
                         forward -> (
                             fadeIn(enterFade) + slideInHorizontally(enterSlide) { it / 10 }
                             ) to (
@@ -1039,14 +1047,17 @@ fun WallpaperSwitcherApp(
 private fun OverlayEnter(zIndex: Float = 1f, content: @Composable () -> Unit) {
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
+    // 订阅文章 / 源编辑这类覆盖页：**不做入场动画**（用户要求）。
+    // 原来用 HiMotion.enter() 做淡入 + 上浮，看着像"页面滑进来"；
+    // 这两页进入时会立刻起网络请求，动画与加载态叠在一起更乱，索性直接出现。
     val alpha by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = HiMotion.enter(),
+        animationSpec = snap(),
         label = "hiOverlayAlpha",
     )
     val lift by animateFloatAsState(
         targetValue = if (shown) 0f else 1f,
-        animationSpec = HiMotion.enter(),
+        animationSpec = snap(),
         label = "hiOverlayLift",
     )
     Box(

@@ -561,7 +561,7 @@ fun GroupDetailScreen(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .background(com.wallpaperswitcher.ui.theme.hiCardColor())
                 ) {
                     if (p.totalBytes > 0L) {
                         Box(
@@ -876,25 +876,19 @@ private fun GroupInfoHeader(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
 
+    val headerShape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner)
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
-        shape = RoundedCornerShape(com.wallpaperswitcher.ui.theme.HiDims.CardCorner),
+            .padding(16.dp)
+            .clip(headerShape)
+            .background(com.wallpaperswitcher.ui.theme.hiCardBrush(elevated = true)),
+        shape = headerShape,
         colors = CardDefaults.cardColors(containerColor = Color.Transparent),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.secondaryContainer,
-                            MaterialTheme.colorScheme.tertiaryContainer
-                        )
-                    )
-                )
+            modifier = Modifier.fillMaxWidth()
         ) {
             // 分组信息：标题 + 媒体数在左、操作按钮在右上，应用位置单独一行
             // （FlowRow：窄屏自动换行，不会挤掉按钮或裁掉 chip）。
@@ -909,7 +903,7 @@ private fun GroupInfoHeader(
                             group.name,
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -918,7 +912,7 @@ private fun GroupInfoHeader(
                             Icon(
                                 Icons.Outlined.PhotoLibrary,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.6f),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(5.dp))
@@ -938,7 +932,7 @@ private fun GroupInfoHeader(
                                         WallpaperTarget.fromName(group.target).shortLabelRes
                                     ),
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -955,7 +949,7 @@ private fun GroupInfoHeader(
                         Icon(
                             Icons.Filled.Edit,
                             stringResource(R.string.action_rename),
-                            tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -974,7 +968,7 @@ private fun GroupInfoHeader(
 
                 Spacer(modifier = Modifier.height(10.dp))
                 Divider(
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.12f)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -995,7 +989,7 @@ private fun GroupInfoHeader(
                         Text(
                             stringResource(R.string.label_target),
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     WallpaperTarget.entries.forEach { option ->
@@ -1257,7 +1251,7 @@ private fun MediaPlaceholderItem() {
         modifier = Modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .background(com.wallpaperswitcher.ui.theme.hiCardColor())
     )
 }
 
@@ -1929,7 +1923,7 @@ fun FolderPickerDialog(
                                             modifier = Modifier
                                                 .size(44.dp)
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .background(com.wallpaperswitcher.ui.theme.hiCardColor())
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))

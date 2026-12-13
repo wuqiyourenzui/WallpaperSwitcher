@@ -42,7 +42,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -99,19 +101,140 @@ object HiDims {
     val NavInnerHeight = 56.dp
 }
 
-/** 卡片底色：浅色下一层浅灰，深色下略亮于背景，和 Miuix Card 的观感一致。 */
+/**
+ * 卡片底色：**跟随主题色与深浅模式变化**，不用纯白也不用中性灰。
+ *
+ * 取 Material3 的容器色（`surfaceContainerLow` / `surfaceContainerHigh`，本身就是按主题色
+ * 生成的色调阶），再混入一点主题色：
+ *  - 浅色：极淡的主题色倾向（6%），和页面底色拉开一档，但不刺眼；
+ *  - 深色：稍暗的容器色 + 10% 主题色，比背景亮一档，卡片边界清楚。
+ *
+ * 换主题色时整页卡片的冷暖会跟着变 —— 这就是"能变化"的那部分，
+ * 以前写死 `surfaceVariant.copy(alpha)` 时无论换什么主题色都是同一片灰紫。
+ */
 @Composable
-fun hiCardColor(): Color = if (isSystemInDarkTheme()) {
-    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
-} else {
-    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+fun hiCardColor(): Color {
+    val scheme = MaterialTheme.colorScheme
+    val dark = isSystemInDarkTheme()
+    val base = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLow
+    val tint = if (dark) 0.10f else 0.06f
+    return androidx.compose.ui.graphics.lerp(base, scheme.primary, tint)
+}
+
+/**
+ * 需要"比普通卡片更突出一点"的地方用它：页头卡、扫描进度卡这类整块信息区。
+ *
+ * 在 [hiCardColor] 的基础上再多混一点主题色（浅 5% / 深 8%），
+ * 与普通卡片拉开半个身位，但仍是同一套色系 —— 不再用「双色渐变」那种独立配色。
+ */
+/**
+ * 卡片渐变的两个端点色（左上、右下）。抽出来是为了让状态卡这种需要
+ * 「在卡片色基础上再叠一层状态色」的地方也能用同一套渐变，而不是各写一份。
+ */
+/**
+ * 当前壁纸的主色调，由 MainActivity 从 ViewModel 取来后 Provide 下来；null = 不染色。
+ *
+ * 卡片底色靠它「随图片切换自动变化」：换一张暖色的图，卡片就偏暖；
+ * 视频或纯黑白图取不到色时保持主题色。
+ */
+val LocalCardTint = androidx.compose.runtime.compositionLocalOf<Color?> { null }
+
+@Composable
+fun hiCardGradientColors(elevated: Boolean = false): Pair<Color, Color> {
+    val scheme = MaterialTheme.colorScheme
+    val dark = isSystemInDarkTheme()
+    val surfaceBase = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLow
+    // 壁纸主色调只负责染色，不能盖掉主题色的层次：权重压得很低（深 16% / 浅 12%）。
+    val wallTint = LocalCardTint.current
+    val base = if (wallTint == null) {
+        surfaceBase
+    } else {
+        androidx.compose.ui.graphics.lerp(surfaceBase, wallTint, if (dark) 0.16f else 0.12f)
+    }
+    // 整体调浅（用户反馈偏深）：起点往亮处提一档，终点只留很少的主题色、不再压暗。
+    val boost = if (elevated) 0.03f else 0f
+
+    val top = if (dark) {
+        androidx.compose.ui.graphics.lerp(base, androidx.compose.ui.graphics.Color.White, 0.10f)
+    } else {
+        androidx.compose.ui.graphics.lerp(base, androidx.compose.ui.graphics.Color.White, 0.35f)
+    }
+    val tint = (if (dark) 0.12f else 0.09f) + boost
+    val shade = if (dark) 0.04f else 0f
+    val bottom = androidx.compose.ui.graphics.lerp(
+        androidx.compose.ui.graphics.lerp(base, scheme.primary, tint.coerceIn(0f, 1f)),
+        androidx.compose.ui.graphics.Color.Black,
+        shade,
+    )
+    return top to bottom
+}
+
+/**
+ * 卡片背景**渐变色**：同色系斜向渐变（左上 → 右下），带明显的明暗 + 主题色走向。
+ *
+ * 两端差异要够大才看得出来 —— 初版只差 8% 的主题色混比，真机上几乎是无感的。
+ * 现在：起点保持容器色（深色模式略提亮），终点同时**偏向主题色 + 压暗**。
+ *
+ * 调参口径：
+ *  - 还想更明显 → 提高 `tint`（0.20/0.26）或 `shade`（0.06/0.10）
+ *  - 太花 → 各降一半
+ */
+/**
+ * 主操作填充色（按钮底、开关轨道）：柔化过的主题色**再往白里提一档**。
+ *
+ * 直接拿 `primary` 当底色时，暖色主题下会是很深的一块棕/橙（用户反馈偏深）；
+ * `softenAccent` 只压饱和与明度，仍偏重。这里在它基础上提亮 32%（浅色）/ 14%（深色），
+ * 保留主色的识别度，但不再糊成一块深色。
+ */
+@Composable
+fun hiAccentFill(): Color {
+    val dark = isSystemInDarkTheme()
+    val base = softenAccent(MaterialTheme.colorScheme.primary, dark)
+    return androidx.compose.ui.graphics.lerp(
+        base,
+        androidx.compose.ui.graphics.Color.White,
+        if (dark) 0.14f else 0.32f,
+    )
+}
+
+/** Material3 Switch 的统一配色：轨道用 [hiAccentFill]，与按钮同一套深浅。 */
+@Composable
+fun hiSwitchColors(): androidx.compose.material3.SwitchColors {
+    val scheme = MaterialTheme.colorScheme
+    return androidx.compose.material3.SwitchDefaults.colors(
+        checkedThumbColor = androidx.compose.ui.graphics.Color.White,
+        checkedTrackColor = hiAccentFill(),
+        checkedBorderColor = androidx.compose.ui.graphics.Color.Transparent,
+        uncheckedThumbColor = scheme.outline,
+        uncheckedTrackColor = scheme.surfaceContainerHighest,
+        uncheckedBorderColor = scheme.outlineVariant,
+    )
+}
+
+@Composable
+fun hiCardBrush(elevated: Boolean = false): Brush {
+    val (top, bottom) = hiCardGradientColors(elevated)
+    return Brush.linearGradient(colors = listOf(top, bottom))
+}
+
+@Composable
+fun hiCardColorElevated(): Color {
+    val scheme = MaterialTheme.colorScheme
+    val dark = isSystemInDarkTheme()
+    return androidx.compose.ui.graphics.lerp(
+        hiCardColor(),
+        scheme.primary,
+        if (dark) 0.08f else 0.05f,
+    )
 }
 
 /** Miuix 风格的圆角卡片（无阴影、无描边）。 */
 @Composable
 fun HiCard(
     modifier: Modifier = Modifier,
-    color: Color = hiCardColor(),
+    /** 传了就压成单色（少数语义色卡片用）；不传 = 走 [hiCardBrush] 渐变。 */
+    color: Color? = null,
+    brush: Brush? = null,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
     content: @Composable ColumnScope.() -> Unit,
@@ -134,7 +257,13 @@ fun HiCard(
             }
             .fillMaxWidth()
             .clip(shape)
-            .background(color)
+            .background(
+                when {
+                    color != null -> SolidColor(color)
+                    brush != null -> brush
+                    else -> hiCardBrush()
+                }
+            )
             .then(
                 if (onClick != null) {
                     Modifier.clickable(
@@ -654,6 +783,8 @@ fun HiButton(
     val colors = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme
     // 只有主操作（大面积实心块）柔化：开关/徽标那些小控件仍用原色。
     val isDark = colors.background.luminance() < 0.5f
+    // Miuix 主题的 primary 已经在 HiMiuixTheme 里统一提亮过，这里只做柔化，
+    // 不再二次提亮（二次会发白、按钮和文字对比度都掉下来）。
     val primarySoft = softenAccent(colors.primary, isDark)
     val background = when {
         !enabled -> colors.disabledSecondaryVariant

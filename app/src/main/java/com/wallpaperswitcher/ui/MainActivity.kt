@@ -92,6 +92,15 @@ class MainActivity : ComponentActivity() {
                     darkTheme = ThemeMode.from(themeMode).isDark(),
                     accentHex = themeColor,
                 ) {
+                    // 卡片底色跟随当前壁纸：色值由 ViewModel 采样后提供，
+                    // 取不到（视频 / 黑白图）时保持主题色。
+                    val cardTint by vm.cardTint.collectAsStateWithLifecycle()
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.wallpaperswitcher.ui.theme.LocalCardTint provides
+                            cardTint.takeIf { it != 0 }?.let {
+                                androidx.compose.ui.graphics.Color(it)
+                            },
+                    ) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         // 页面底色跟随 Miuix 的 background（浅灰）：卡片是纯白，
@@ -103,6 +112,7 @@ class MainActivity : ComponentActivity() {
                             sharePayload = sharePayload.value,
                             onShareHandled = { sharePayload.value = null },
                         )
+                    }
                     }
                 }
             }

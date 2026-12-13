@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AdsClick
 import androidx.compose.material.icons.filled.Gif
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.History
@@ -210,7 +212,6 @@ fun RecentScreen(
         color = MaterialTheme.colorScheme.background,
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            RecentHeader(onBack = onBack)
 
             when {
                 isLoading -> HiLoadingState(
@@ -232,37 +233,6 @@ fun RecentScreen(
     }
 }
 
-/**
- * 顶部只有返回箭头 + 一句"点一下会怎样"。
- *
- * 标题不在这里重复：外层 Scaffold 的 TopAppBar 已经按 `Screen.Recent` 显示
- * [R.string.recent_title]，而且这一页不在它的"子页面"名单里（那份名单只给分组
- * 详情、订阅文章等显示返回箭头），所以箭头由本页自己提供。
- */
-@Composable
-private fun RecentHeader(onBack: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                contentDescription = stringResource(R.string.action_back),
-            )
-        }
-        Text(
-            text = stringResource(R.string.recent_push),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
 
 /**
  * 历史网格（纯缩略图）。

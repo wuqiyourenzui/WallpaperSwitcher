@@ -338,7 +338,7 @@ fun GroupWindowDialog(
                         stringResource(R.string.group_window_all_day),
                         modifier = Modifier.weight(1f)
                     )
-                    Switch(checked = allDay, onCheckedChange = { allDay = it })
+                    Switch(checked = allDay, onCheckedChange = { allDay = it }, colors = com.wallpaperswitcher.ui.theme.hiSwitchColors())
                 }
                 if (!allDay) {
                     // 时间用「开始 / 结束」两行 + 滚轮选择（MIUI 闹钟样式）：

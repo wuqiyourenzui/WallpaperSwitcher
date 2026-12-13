@@ -73,6 +73,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 import kotlinx.coroutines.channels.BufferOverflow
 
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 
 import kotlinx.coroutines.withContext
@@ -815,6 +816,16 @@ class WallpaperViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _previewImage = MutableStateFlow<WallpaperImage?>(null)
     val previewImage: StateFlow<WallpaperImage?> = _previewImage
+
+    /**
+     * 当前壁纸的主色调（ARGB；0 = 取不到，按"不染色"处理）。
+     *
+     * 卡片底色靠它随壁纸自动变化（见 HiUi.hiCardGradientColors），
+     * 视频与纯黑白图取不到色时保持主题色不变。
+     */
+    private val _cardTint = MutableStateFlow(0)
+    val cardTint: StateFlow<Int> = _cardTint
+    private var cardTintJob: Job? = null
     private val _previewLoading = MutableStateFlow(false)
     val previewLoading: StateFlow<Boolean> = _previewLoading
     private val _previewVisible = MutableStateFlow(false)
@@ -886,6 +897,24 @@ class WallpaperViewModel(app: Application) : AndroidViewModel(app) {
      * （见 SwitchExecutor / WallpaperApplier），所以它是"该刷新预览了"的最强信号。
      */
     init {
+        // 卡片底色跟随当前壁纸：预览图一变就重新采样主色调（视频/黑白图给 0）。
+        viewModelScope.launch {
+            previewImage.collect { img ->
+                cardTintJob?.cancel()
+                val uri = img?.uri
+                if (uri.isNullOrBlank() ||
+                    img.mediaType.equals(com.wallpaperswitcher.engine.MediaTypes.VIDEO, ignoreCase = true)
+                ) {
+                    _cardTint.value = 0
+                    return@collect
+                }
+                cardTintJob = viewModelScope.launch {
+                    val sampled = com.wallpaperswitcher.engine.ImageTint.sample(getApplication(), uri)
+                    // 换图很快时，旧图的取色结果不该覆盖新图
+                    if (previewImage.value?.uri == uri) _cardTint.value = sampled
+                }
+            }
+        }
         viewModelScope.launch {
             try {
                 settingsDao.getValueFlow(SettingsKeys.PICK_SEQ)

@@ -687,7 +687,7 @@ fun SettingsScreen(
                 icon = Icons.Outlined.Info,
                 // 版本号**从安装包里读**，不再写死：以前这里固定写着 v1.1，
                 // 版本升到 1.2 之后设置页还显示 v1.1（用户报告）。
-                // 显示成 "V1.2" 的形式（大写 V，与用户要求一致）。
+                // 显示成 "V1.3" 的形式（大写 V，与用户要求一致）。
                 title = stringResource(
                     R.string.about_version,
                     "V" + appVersionName(),
@@ -922,13 +922,14 @@ fun SettingsSection(
                 6.dp,
             ),
         )
-        top.yukonga.miuix.kmp.basic.Card(
-            modifier = Modifier.fillMaxWidth(),
-            cornerRadius = 16.dp,
-            // 页面是浅灰，卡片用纯白才有层次（Miuix 默认 surfaceVariant 会和底色糊在一起）。
-            color = top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.surface,
+        // 渐变卡片：不再用 Miuix Card —— 它的 color 只吃单色，画不了渐变。
+        androidx.compose.foundation.layout.Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(com.wallpaperswitcher.ui.theme.hiCardBrush()),
         ) {
-            content()
+            androidx.compose.foundation.layout.Column { content() }
         }
     }
 }
