@@ -88,6 +88,9 @@ object RssSourceImport {
         }
         var updated = 0
         for (source in sources) {
+            // rawJson 为空的不是 Legado 导入的源（内置源 / 用户手动添加）：
+            // 它们没有可回填的排版信息，回填会把内置源精心设好的 articleStyle 冲成 0。
+            if (source.rawJson.isBlank()) continue
             val style = LegadoImport.articleStyleOf(source.rawJson)
             if (style == source.articleStyle) continue
             try {

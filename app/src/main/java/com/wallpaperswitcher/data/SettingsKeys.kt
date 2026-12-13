@@ -5,6 +5,14 @@ object SettingsKeys {
     const val RSS_DEFAULT_SEEDED = "rss_default_seeded"
 
     /**
+     * 内置图片 API 源（栗次元 t.alcy.cc）的播种标记。
+     *
+     * 刻意与 [RSS_DEFAULT_SEEDED] 分开：那个键在老安装里早就是 true，共用会让
+     * 升级用户永远拿不到这条内置源；独立键则「新装 + 升级」都会播一次。
+     */
+    const val RSS_ALCY_SEEDED_V1 = "rss_alcy_seeded_v1"
+
+    /**
      * "除视频循环播放外全部默认关闭"这次变更的**一次性迁移**标记。
      *
      * 老安装里双击切换/锁屏定时是按旧默认值 true 播种的，光改代码里的默认值

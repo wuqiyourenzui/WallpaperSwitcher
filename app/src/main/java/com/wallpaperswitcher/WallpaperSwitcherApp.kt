@@ -307,6 +307,37 @@ class WallpaperSwitcherApp : Application() {
                 if (dao.getValue(SettingsKeys.RSS_DEFAULT_SEEDED) == null) {
                     dao.setBool(SettingsKeys.RSS_DEFAULT_SEEDED, true)
                 }
+                // 内置图片 API 源（栗次元 t.alcy.cc）：装完打开「订阅」就能看到，
+                // 不用自己拼端点。独立标记见 SettingsKeys.RSS_ALCY_SEEDED_V1。
+                if (dao.getValue(SettingsKeys.RSS_ALCY_SEEDED_V1) == null) {
+                    try {
+                        val rssDao = database.rssSourceDao()
+                        val already = rssDao.getAll().any {
+                            it.type == com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API &&
+                                it.url.contains(com.wallpaperswitcher.engine.ImageApiRules.ALCY_HOST)
+                        }
+                        if (!already) {
+                            rssDao.insert(
+                                com.wallpaperswitcher.data.RssSource(
+                                    name = "栗次元 · 二次元壁纸",
+                                    url = com.wallpaperswitcher.engine.ImageApiRules.endpointsFor(
+                                        host = com.wallpaperswitcher.engine.ImageApiRules.ALCY_HOST,
+                                        selected = com.wallpaperswitcher.engine.ImageApiRules.ALCY_DEFAULT_SELECTED,
+                                        perCategory = com.wallpaperswitcher.engine.ImageApiRules.DEFAULT_PER_CATEGORY,
+                                    ),
+                                    type = com.wallpaperswitcher.data.RssSource.TYPE_IMAGE_API,
+                                    // 3 = 瀑布流：图片源用两列瀑布观感最好
+                                    articleStyle = 3,
+                                    enabled = true,
+                                )
+                            )
+                            AppLog.d(TAG, "seeded built-in image API source: t.alcy.cc")
+                        }
+                    } catch (t: Throwable) {
+                        AppLog.w(TAG, "seed built-in alcy source failed", t)
+                    }
+                    dao.setBool(SettingsKeys.RSS_ALCY_SEEDED_V1, true)
+                }
                 // 一次性迁移：旧版「网盘下载位置」并进统一的「下载目录」。
                 // 统一后的键是 RssDownloadDir.KEY（订阅 + 网盘共用）；旧键只在
                 // 这里读一次，读到的值写进新键后旧键删掉，之后代码里不再有第二处。
