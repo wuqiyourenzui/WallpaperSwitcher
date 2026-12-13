@@ -53,3 +53,12 @@ classes.dex
 
 # 本地构建产物：smbj 补丁的中间 jar（1.2MB，可由 patch_smbj_events.py 重新生成）
 tools/smbj/backup/
+
+# 运行日志（含分组名/文件路径/订阅源域名等本机信息，不要进仓库）
+*.log
+z*.txt
+/app/build
+/build
+/.gradle
+/.kotlin
+/local.properties

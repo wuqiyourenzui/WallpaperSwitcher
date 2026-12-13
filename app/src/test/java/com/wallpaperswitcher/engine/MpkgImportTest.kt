@@ -232,7 +232,7 @@ class MpkgImportTest {
      */
     @Test
     fun `real sample keeps the known table layout`() {
-        val sample = File("/storage/emulated/0/Download/WallHub/少女-哥伦比亚-3840587103.mpkg")
+        val sample = File("/storage/emulated/0/Download/WallHub/demo-3840587103.mpkg")
         if (!sample.isFile) return
 
         val pkg = sample.inputStream().use { MpkgImport.readTable(it) }
@@ -262,7 +262,7 @@ class MpkgImportTest {
     @Test
     fun `real sample extracts the whole video`() {
         if (System.getenv("MPKG_FULL") != "1") return
-        val sample = File("/storage/emulated/0/Download/WallHub/少女-哥伦比亚-3840587103.mpkg")
+        val sample = File("/storage/emulated/0/Download/WallHub/demo-3840587103.mpkg")
         if (!sample.isFile) return
 
         val dir = tempDir()

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
  *
  * 为什么从 jcifs-ng 换成 smbj（2026-12-09，实测）：
  *
- *  - 用户的 Windows 主机 `//192.168.0.230/图片` 只允许**空密码的 guest 会话**。
+ *  - 用户的 Windows 主机 `//192.168.1.10/图片` 只允许**空密码的 guest 会话**。
  *    jcifs-ng 在密码为空时会把请求退化成"匿名"，服务端对匿名一律
  *    `STATUS_ACCESS_DENIED`；用户名填 guest 也报 `Logon failure`。同一个服务端，
  *    Samba 的 `smbclient -U guest% -m SMB3` 能正常列目录（274 个文件），说明是

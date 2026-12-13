@@ -68,8 +68,8 @@ class LogTextTest {
     @Test
     fun folderKeepsTheLastTwoSegments() {
         assertEquals(
-            "…/雨波HaneAme - 剑星/a.jpg",
-            LogText.folder("/storage/emulated/0/DCIM/雨波HaneAme - 剑星/a.jpg")
+            "…/测试相册 - 剑星/a.jpg",
+            LogText.folder("/storage/emulated/0/DCIM/测试相册 - 剑星/a.jpg")
         )
         assertEquals("…/Download/MiShare", LogText.folder("/storage/emulated/0/Download/MiShare/"))
         assertEquals(

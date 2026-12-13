@@ -35,6 +35,8 @@ android {
         if (origKeystore.exists()) {
             create("orig") {
                 storeFile = origKeystore
+                // 这是 Android 标准 debug 密钥（密码固定 "android"），仅用于本地覆盖安装；
+                // 正式上架请换成自己的 release keystore。
                 storePassword = "android"
                 keyAlias = "androiddebugkey"
                 keyPassword = "android"
@@ -168,7 +170,7 @@ dependencies {
 
     // SMB/CIFS 网上邻居（SMB2/3）：浏览目录 + 流式下载 + 随机读（视频拖动 / zip）。
     //
-    // 2026-12-09 从 jcifs-ng 换成 smbj：Windows 主机 //192.168.0.230 只接受空密码的
+    // 2026-12-09 从 jcifs-ng 换成 smbj：Windows 主机 //192.168.1.10 只接受空密码的
     // guest 会话，jcifs-ng 在空密码时会退化成匿名，服务端一律 STATUS_ACCESS_DENIED。
     //
     // 2026-12-09 晚修正（上一次装机版的 SMB 是坏的，点了直接报
