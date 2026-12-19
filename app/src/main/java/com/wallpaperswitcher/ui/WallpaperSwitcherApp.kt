@@ -804,7 +804,14 @@ fun WallpaperSwitcherApp(
                     val backExitSlide = HiMotion.exit<IntOffset>(250)
                     val forward = screenDepth(targetState) > screenDepth(initialState)
                     val backward = screenDepth(targetState) < screenDepth(initialState)
+                    // 只要有一端是顶层 Tab（首页/订阅/WebDAV/设置），就**不做任何转场**。
+                    // 之前 group detail → subscriptions 会被判成 backward（depth 1 → 0），
+                    // 于是走"返回"分支：新页从左侧滑入 1/3 屏 —— 这就是用户看到的
+                    // 「从分组详情切到订阅有空动画」。切 Tab 本就该瞬时。
+                    val anyTopLevel = initialState.isTopLevelTab() || targetState.isTopLevelTab()
                     val pair: Pair<EnterTransition, ExitTransition> = when {
+                        anyTopLevel ->
+                            EnterTransition.None to ExitTransition.None
                         // 分组页：**直接替换**（用户要求：点分组进入不要动画）。
                         // 它的媒体行是异步查的，动画期间会看到"旧页 + 新页页头"混在一起。
                         targetState is Screen.GroupDetail ||
