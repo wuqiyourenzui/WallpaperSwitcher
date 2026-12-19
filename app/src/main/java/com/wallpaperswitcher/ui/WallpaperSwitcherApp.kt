@@ -376,14 +376,9 @@ fun WallpaperSwitcherApp(
                         currentScreen is Screen.ButtonAppearance ||
                         currentScreen is Screen.Appearance ||
                         currentScreen is Screen.OnlineSources
-                    // 返回箭头随子页面淡入 + 轻微放大（Miuix 的出现方式）。
-                    AnimatedVisibility(
-                        visible = isSubScreen,
-                        enter = fadeIn(HiMotion.enter()) +
-                            scaleIn(initialScale = 0.8f, animationSpec = HiMotion.enter()),
-                        exit = fadeOut(HiMotion.exit()) +
-                            scaleOut(targetScale = 0.8f, animationSpec = HiMotion.exit()),
-                    ) {
+                    // 返回箭头**不做淡入/缩放动画**（用户要求：进入订阅详情等子页
+                    // 不要任何过渡）。直接显隐，不会有一帧"从 0.8 放大到 1"的跳动。
+                    if (isSubScreen) {
                         IconButton(onClick = {
                             if (rssArticle != null) {
                                 // The browser overlay sits on top: close it first.
