@@ -370,15 +370,9 @@ private fun HiOptionDropdown(
             dismissOnClickOutside = true,
         ),
     ) {
-        AnimatedVisibility(
-            visible = true,
-            enter = fadeIn(HiMotion.enter()) +
-                scaleIn(
-                    animationSpec = HiMotion.enter(),
-                    initialScale = 0.92f,
-                    transformOrigin = TransformOrigin(1f, 0f),
-                ),
-        ) {
+        // 不做入场动画（用户要求）：原来从右上角（1f,0f）以 0.92 倍缩放淡入，
+        // 观感就是「从右下角弹出来」。直接画出来，零过渡。
+        run {
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant,
