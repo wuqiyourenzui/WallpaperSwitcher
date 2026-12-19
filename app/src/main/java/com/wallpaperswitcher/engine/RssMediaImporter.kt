@@ -543,6 +543,11 @@ object RssMediaImporter {
             builder.header("If-Range", validator)
         }
         if (already > 0L) builder.header("Range", "bytes=$already-")
+        // 网络层的任何异常（unexpected end of stream / SocketTimeout / reset …）都在这里
+        // 吞成"本次失败、可重试"，绝不能让它冒到协程顶层 —— 之前 download() 没有
+        // try，一条 CDN 中途断流就会以 ProtocolException 打穿到 viewModelScope，
+        // 触发未捕获异常 → 整个 App 被系统杀掉（2026-12-20 的两次崩溃）。
+        return try {
         downloadClient.newCall(builder.get().build()).execute().use { response ->
             if (response.code == 416) {
                 // The temp file is already at/after the remote length: drop it
@@ -709,6 +714,16 @@ object RssMediaImporter {
             // map from growing by one entry per downloaded URL forever.
             resumeValidators.remove(url)
             return DownloadOutcome.Ok(target)
+        }
+        } catch (t: Throwable) {
+            // 中断类异常（CancellationException）要原样抛给协程框架，其余都当"可重试"。
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            AppLog.w(
+                TAG,
+                "download failed: ${t.javaClass.simpleName}: " +
+                    t.message?.take(80).orEmpty() + " " + url.takeLast(45),
+            )
+            DownloadOutcome.Transient
         }
     }
 
