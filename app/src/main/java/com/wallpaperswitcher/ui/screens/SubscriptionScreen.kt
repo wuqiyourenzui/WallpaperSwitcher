@@ -1325,6 +1325,8 @@ fun SubscriptionArticlesScreen(
             importHeaders = browserHeaders,
             initialSelected = browserSelected,
             onDismiss = { detail = null },
+            // 选完 / 建完分组后同样关掉选择器（回到文章内容页）。
+            onDone = { detail = null },
         )
     }
 
@@ -1696,6 +1698,8 @@ private fun RssArticleDetailDialog(
     importHeaders: Map<String, String> = emptyMap(),
     initialSelected: List<String> = emptyList(),
     onDismiss: () -> Unit,
+    /** 选完分组 / 建完分组后关掉这一层（回到文章内容页）。 */
+    onDone: () -> Unit = onDismiss,
 ) {
     val context = LocalContext.current
     val groups by viewModel.groups.collectAsStateWithLifecycle()
@@ -2046,6 +2050,8 @@ private fun RssArticleDetailDialog(
                 viewModel.addRssImagesToGroup(
                     article, selected.toList(), groupId, downloadHeaders
                 )
+                // 用户要求：选完分组就回到文章内容页（关掉图片选择器）。
+                onDone()
             },
             onCreateGroup = { creatingGroup = true },
         )
@@ -2067,6 +2073,7 @@ private fun RssArticleDetailDialog(
                             )
                         }
                     }
+                    onDone()
                 }
             },
             onDismiss = {
