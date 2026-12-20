@@ -1970,16 +1970,23 @@ private fun RssArticleDetailDialog(
                 }
             }
         },
-        confirmButton = {
-            // 「确定」放在整行最右边（用户要求）。M3 的 AlertDialog 里
-            // dismissButton 在左、confirmButton 在右，所以这里把「确定」放进
-            // 右槽；「加入分组 (N)」作为主操作放在左槽（原来它在 confirmButton
-            // 里和「重新抓取」挤成一行，窄屏会被折成上下两排）。
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_ok))
+        // 底部操作行：**取消**（左，次要）+ **加入分组 (N)**（右，主）。
+        // 用户要求：去掉原来的「确定」，补一个「取消」；点取消关掉这个图片
+        // 选择层，回到订阅源的文章内容页（只是关这一层，文章列表/详情状态不动）。
+        // M3 的 AlertDialog 里 dismissButton 在左、confirmButton 在右，正好对位。
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.action_cancel),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         },
-        dismissButton = {
+        confirmButton = {
             if (images.isNotEmpty()) {
                 HiButton(
                     text = stringResource(R.string.rss_add_to_group_count, selected.size),
