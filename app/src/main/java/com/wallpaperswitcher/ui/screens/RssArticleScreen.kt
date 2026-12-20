@@ -89,6 +89,14 @@ fun RssArticleScreen(
         mode = decided
     }
 
+    // 加载阶段（mode == null）也要有自己的返回处理：
+    // 否则系统返回事件会落空到外层的通用 BackHandler（它不知道文章叠层正开着，
+    // 会把 currentScreen 从 SubscriptionArticles 改成 Subscriptions → 用户看到
+    // "点开文章过一会儿自动回到订阅列表"）。见 2026-12-20 日志：
+    //   RssArticle: browser article (0B) ...
+    //   NavBack: generic back: currentScreen=SubscriptionArticles(sourceId=32)
+    androidx.activity.compose.BackHandler { onBack() }
+
     when (mode) {
         null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             HiLoadingHint(text = stringResource(R.string.rss_content_loading))
