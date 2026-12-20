@@ -831,21 +831,11 @@ fun WallpaperSwitcherApp(
                             targetState is Screen.RssSourceEdit ||
                             initialState is Screen.RssSourceEdit ->
                             EnterTransition.None to ExitTransition.None
-                        forward -> (
-                            fadeIn(enterFade) + slideInHorizontally(enterSlide) { it / 10 }
-                            ) to (
-                            fadeOut(exitFade) + slideOutHorizontally(exitSlide) { -it / 20 }
-                            )
-                        // 返回：新页从左滑入 1/4 屏宽 + 淡入；旧页右移 1/8 + 淡出 200ms。
-                        // 位移比进入（1/10）更大，是因为返回时用户刚离开这一页，
-                        // 幅度够大才有"往回退一层"的感觉。
-                        backward -> (
-                            fadeIn(enterFade) + slideInHorizontally(enterSlide) { -it / 3 }
-                            ) to (
-                            fadeOut(backExitFade) +
-                                slideOutHorizontally(backExitSlide) { it / 4 }
-                            )
-                        // 顶层标签之间：不过渡动画。
+                        // 任何页面切换都**不做转场动画**（用户要求）。
+                        // 之前 forward / backward 两个分支还会滑入 + 淡入；
+                        // 现在全部 None。真正负责"页面已经在画面里"的是上层 TabSlot
+                        // 的 zIndex/drawWithContent 开关，本身就是瞬时的。
+                        forward || backward -> EnterTransition.None to ExitTransition.None
                         else -> EnterTransition.None to ExitTransition.None
                     }
                     // 尺寸一律 snap：默认 SizeTransform 会把新页从旧尺寸"长"过去。
