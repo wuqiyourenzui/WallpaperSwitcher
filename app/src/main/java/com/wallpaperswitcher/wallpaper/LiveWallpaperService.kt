@@ -2458,21 +2458,25 @@ class LiveWallpaperService : WallpaperService() {
                         // A tap-to-set whose system screen may still be cancelled:
                         // the cursor was moved so the PICKER's preview could render
                         // the tapped media, and the real wallpaper must not follow
-                        // it unless the user confirmed (which clears this pending
-                        // state via the real engine's onCreate; the cancel path
-                        // restores the cursor instead).
-                        if (hasPendingPreviewPick()) return@launch
-                        // A pending pick that outlived its trust window (the picker
-                        // died without its onDestroy, or never started a preview
-                        // engine at all): treat it as CANCELLED here instead of
-                        // merely letting the redraw through. Otherwise the cursor
-                        // move of a pick nobody confirmed would be applied a couple
-                        // of minutes later - the original "没确认也换壁纸" report,
-                        // just delayed.
-                        if (previewPickHomeId >= 0L && !realApplySincePick) {
+                        // it unless the user confirmed.
+                        //
+                        // 2026-12-21 用户报「预览没点设置壁纸、把预览划掉，桌面立刻
+                        // 变成那张图」：原来的写法是 `if (hasPendingPreviewPick())
+                        // return@launch` —— 只是**不重绘**，但游标（LAST_IMAGE_ID）
+                        // 已经被 setAsLiveWallpaper 改成被点的那张。取消后桌面立刻
+                        // 可见，本函数被 onVisibilityChanged(true) 触发；而回滚游标
+                        // 要等预览引擎 onDestroy 里那段 1.5s 的延迟。返回的红绘前
+                        // 游标还没回滚（或别的路径已经用它画了图），壁纸就变了。
+                        //
+                        // 现在：只要还有待确认的 pick，就**立刻**按取消处理（把
+                        // HOME / 分组游标回滚）并放弃本次重绘。真正的「确认」会由
+                        // 真实引擎 onCreate（realApplySincePick=true）或壁纸 id
+                        // 变化把 pending 清掉，不会走到这里。
+                        if (hasPendingPreviewPick()) {
                             AppLog.d(
                                 TAG,
-                                "Pending pick expired without a decision: treating it as cancelled"
+                                "Pending pick while becoming visible: treating as cancelled " +
+                                    "(cursor rolled back, redraw skipped)"
                             )
                             restoreHomeCursorAfterCancelledPick(applicationContext)
                             return@launch
