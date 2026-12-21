@@ -28,7 +28,7 @@ class WallpaperA11yService : AccessibilityService() {
 
     companion object {
         private const val TAG = "WallpaperA11y"
-        private const val POLL_MS = 150L
+        private const val POLL_MS = 100L
 
         /**
          * 事件触发的"补一拍"最小间隔。
@@ -36,7 +36,7 @@ class WallpaperA11yService : AccessibilityService() {
          * 事件**只当提示**用（见 [onAccessibilityEvent]）：滚动、打字这类
          * 事件风暴里每个事件都去 `getRoot()` 就是纯 IPC 浪费，限一下频率。
          */
-        private const val EVENT_POLL_GAP_MS = 60L
+        private const val EVENT_POLL_GAP_MS = 40L
     }
 
     private val handler = Handler(Looper.getMainLooper())
