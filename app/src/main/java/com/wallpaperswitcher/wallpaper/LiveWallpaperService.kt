@@ -2491,13 +2491,30 @@ class LiveWallpaperService : WallpaperService() {
                         //     回滚交给预览引擎 onDestroy 的 1.5s 窗口 / 壁纸 id 变化；
                         //   · 预览已经关了（isPreviewDialogOpen()=false）→ 用户取消后
                         //     桌面回来了，立刻回滚游标并放弃本次重绘（第 39 节修的问题）。
-                        if (!isPreview && hasPendingPreviewPick() && !isPreviewDialogOpen()) {
+                        // 2026-12-21 四次报告「一点图片桌面立刻变成那张，还没点设置壁纸」：
+                        // 点图后预览对话打开，但**真实引擎**（preview=false）也会收到一次
+                        // onVisibilityChanged(true)（日志 12:30:08.695）。此时
+                        //   isPreview=false ✓  hasPendingPreviewPick()=true ✓
+                        //   isPreviewDialogOpen()=true  → 上一次加的 !isPreviewDialogOpen()
+                        //   把回滚条件挡掉了 → 走到下面 savedId != lastDisplayedId →
+                        //   drawCurrentImage() 按刚写入的 LAST_IMAGE_ID 重绘 → 桌面变了。
+                        //
+                        // 待确认的 pick 期间：真实引擎既不能回滚（不然确认就白点），
+                        // 也**不能重绘**（不然没确认就生效）。所以这里无条件 return@launch。
+                        // 回滚/确认两种归宿仍由：
+                        //   · 预览引擎 onDestroy 的 1.5s 窗口（取消 → 回滚；确认 → 清 pending）
+                        //   · 真实引擎 onCreate 里 realApplySincePick / pickerStillOpen
+                        //   · 壁纸 id 变化（wallpaperIdsChangedSincePick）
+                        // 负责。
+                        if (!isPreview && hasPendingPreviewPick()) {
                             AppLog.d(
                                 TAG,
-                                "Pending pick after picker closed: treating as cancelled " +
-                                    "(cursor rolled back, redraw skipped)"
+                                "Pending pick: real engine becoming visible, redraw skipped " +
+                                    "(pickerOpen=${isPreviewDialogOpen()})"
                             )
-                            restoreHomeCursorAfterCancelledPick(applicationContext)
+                            if (!isPreviewDialogOpen()) {
+                                restoreHomeCursorAfterCancelledPick(applicationContext)
+                            }
                             return@launch
                         }
                         val dao = db.settingsDao()
