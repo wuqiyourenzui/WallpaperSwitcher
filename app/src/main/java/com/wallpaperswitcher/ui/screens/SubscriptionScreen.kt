@@ -526,16 +526,6 @@ private fun RssSourceCard(
                 }
             }
             Text(
-                stringResource(R.string.rss_last_update) + " · " +
-                    if (source.lastFetchAt > 0L) {
-                        formatAgo(source.lastFetchAt)
-                    } else {
-                        stringResource(R.string.online_never_updated)
-                    },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
                 statusText,
                 style = MaterialTheme.typography.bodySmall,
                 // 网页型源不抓取：即使它以前留下过错误时间戳，也别用红色报错。
@@ -1898,7 +1888,7 @@ private fun RssArticleDetailDialog(
                         // A short list (a video source's one or two streams, a
                         // small gallery) has nothing to scroll: plain rows keep
                         // the dialog compact.
-                        images.chunked(3).forEach { rowImages ->
+                        images.chunked(2).forEach { rowImages ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(GRID_SPACING)
@@ -1919,14 +1909,14 @@ private fun RssArticleDetailDialog(
                                         modifier = Modifier.weight(1f),
                                     )
                                 }
-                                repeat(3 - rowImages.size) {
+                                repeat(2 - rowImages.size) {
                                     Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Fixed(3),
+                            columns = GridCells.Fixed(2),
                             state = gridState,
                             // Definite height: a lazy grid only skips off-screen
                             // tiles when its own height is bounded.
@@ -1971,12 +1961,12 @@ private fun RssArticleDetailDialog(
             }
         },
         confirmButton = {
-            // 「确定」放在整行最右边（用户要求）。M3 的 AlertDialog 里
-            // dismissButton 在左、confirmButton 在右，所以这里把「确定」放进
-            // 右槽；「加入分组 (N)」作为主操作放在左槽（原来它在 confirmButton
-            // 里和「重新抓取」挤成一行，窄屏会被折成上下两排）。
+            // 「取消」放在整行最右边（原来的「确定」已去掉）：只关掉选择器，
+            // 露出下面的「图片页」（选择器打开期间图片页一直留着，见
+            // WallpaperSwitcherApp 的 onUseImages，WebView 与滚动位置都在）。
+            // 「加入分组 (N)」仍是主操作，放在左槽（dismissButton）。
             TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_ok))
+                Text(stringResource(R.string.action_cancel))
             }
         },
         dismissButton = {
@@ -2039,6 +2029,8 @@ private fun RssArticleDetailDialog(
                 viewModel.addRssImagesToGroup(
                     article, selected.toList(), groupId, downloadHeaders
                 )
+                // 选完分组就回到图片页：关掉选择器（图片页一直留在下面）。
+                onDismiss()
             },
             onCreateGroup = { creatingGroup = true },
         )
@@ -2060,6 +2052,8 @@ private fun RssArticleDetailDialog(
                             )
                         }
                     }
+                    // 新建并加入后同样回到图片页。
+                    onDismiss()
                 }
             },
             onDismiss = {
