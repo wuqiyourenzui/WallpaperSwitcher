@@ -2472,7 +2472,17 @@ class LiveWallpaperService : WallpaperService() {
                         // HOME / 分组游标回滚）并放弃本次重绘。真正的「确认」会由
                         // 真实引擎 onCreate（realApplySincePick=true）或壁纸 id
                         // 变化把 pending 清掉，不会走到这里。
-                        if (hasPendingPreviewPick()) {
+                        // 只有**真实引擎**（非预览）才按「取消」回滚游标。
+                        //
+                        // 2026-12-21 二次报告「预览里显示的是桌面当前那张，不是刚点的」：
+                        // 上一版的判断没有区分引擎实例 —— 预览引擎自己在 onCreate 之后
+                        // 立刻收到 onVisibilityChanged(true)（pick 还没决定），于是也被
+                        // 判成取消、游标被提前回滚成桌面那张（日志 12:10:09.025
+                        // Pending pick while becoming visible…），预览于是画了旧图。
+                        //
+                        // 预览引擎（isPreview）本来就该画 LAST_IMAGE_ID（= 刚点的那张），
+                        // 它的「取消」判定留给 onDestroy 的 1.5s 窗口与壁纸 id 变化。
+                        if (!isPreview && hasPendingPreviewPick()) {
                             AppLog.d(
                                 TAG,
                                 "Pending pick while becoming visible: treating as cancelled " +
