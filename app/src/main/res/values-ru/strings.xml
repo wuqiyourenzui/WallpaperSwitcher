@@ -498,6 +498,7 @@
     <string name="rss_article">Статья</string>
     <string name="rss_open_in_browser">Открыть в браузере</string>
     <string name="rss_status_ok">Обновлено: новых %1$d</string>
+    <string name="rss_status_source_ok">Источник в порядке</string>
     <string name="rss_browse_source">Веб-источник · нажмите, чтобы открыть в браузере</string>
     <string name="rss_saved">Сохранено</string>
     <string name="rss_refresh_done">Обновлено: новых %1$d</string>

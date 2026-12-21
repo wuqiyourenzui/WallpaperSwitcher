@@ -515,6 +515,7 @@
     <string name="rss_article">Article</string>
     <string name="rss_open_in_browser">Open in browser</string>
     <string name="rss_status_ok">Updated: %1$d new</string>
+    <string name="rss_status_source_ok">Source OK</string>
     <string name="rss_browse_source">Web page source · tap to open in the browser</string>
     <string name="rss_saved">Saved</string>
     <string name="rss_refresh_done">Refreshed: %1$d new</string>

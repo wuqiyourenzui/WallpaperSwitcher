@@ -488,6 +488,7 @@
     <string name="rss_article">Artículo</string>
     <string name="rss_open_in_browser">Abrir en el navegador</string>
     <string name="rss_status_ok">Actualizado: %1$d nuevos</string>
+    <string name="rss_status_source_ok">Fuente correcta</string>
     <string name="rss_browse_source">Fuente web · toca para abrir en el navegador</string>
     <string name="rss_saved">Guardado</string>
     <string name="rss_refresh_done">Actualizado: %1$d nuevos</string>

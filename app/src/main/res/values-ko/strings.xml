@@ -483,6 +483,7 @@
     <string name="rss_article">기사</string>
     <string name="rss_open_in_browser">브라우저에서 열기</string>
     <string name="rss_status_ok">업데이트됨: 새로 %1$d개</string>
+    <string name="rss_status_source_ok">소스 정상</string>
     <string name="rss_browse_source">웹 페이지형 소스 · 탭하면 브라우저로 열림</string>
     <string name="rss_saved">저장됨</string>
     <string name="rss_refresh_done">새로 고침됨: 새로 %1$d개</string>

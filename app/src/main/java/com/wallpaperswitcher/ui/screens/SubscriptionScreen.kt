@@ -2079,12 +2079,13 @@ private fun rssStatusText(
     // 用调用方 remember 好的结果码：原来这里又把 lastResult 解了一遍，
     // 而上面刚算过的那个结果被丢掉了（卡片每重组一次就白解两次）。
     val info = decoded ?: return stringResource(R.string.online_never_updated)
+    // 用户要求：这行只讲「订阅源的状态」——
+    //   · 出错 → 「更新失败：<原因>」（红色由调用处按 lastErrorAt 决定）
+    //   · 成功 → 「源正常」（不再报"新增 N 篇 / 没有新图片"这类结果统计）
     return if (info.isError) {
         stringResource(R.string.online_status_error, onlineErrorText(info.reason))
-    } else if (info.added > 0) {
-        stringResource(R.string.rss_status_ok, info.added)
     } else {
-        stringResource(R.string.online_status_ok_none)
+        stringResource(R.string.rss_status_source_ok)
     }
 }
 

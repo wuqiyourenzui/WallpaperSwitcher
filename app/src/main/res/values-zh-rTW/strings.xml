@@ -486,6 +486,7 @@
     <string name="rss_article">文章</string>
     <string name="rss_open_in_browser">用瀏覽器開啟</string>
     <string name="rss_status_ok">已更新：新增 %1$d 篇</string>
+    <string name="rss_status_source_ok">來源正常</string>
     <string name="rss_browse_source">網頁型源 · 點卡片用瀏覽器開啟</string>
     <string name="rss_saved">已儲存</string>
     <string name="rss_refresh_done">已重新整理：新增 %1$d 篇</string>
