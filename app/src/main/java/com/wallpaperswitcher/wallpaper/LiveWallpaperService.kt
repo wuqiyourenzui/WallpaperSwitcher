@@ -3256,6 +3256,18 @@ class LiveWallpaperService : WallpaperService() {
 
         private fun drawCurrentImage() {
             if (!surfaceReady || !isVisible) return
+            // 待确认的「设为动态壁纸」pick 期间，**真实引擎**不能按
+            // LAST_IMAGE_ID 重绘 —— 那个游标被 setAsLiveWallpaper 挪到了预览那张
+            // （预览引擎 isPreview 读它，不受此守卫影响）。
+            //
+            // 2026-12-21 用户报「没点设置壁纸桌面就变了」：上一版只在
+            // onVisibilityChanged 的 scope.launch 里拦，但 drawCurrentImage 还有
+            // 别的入口（onSurfaceCreated / onSurfaceChanged / 亮屏 / switch 回调…），
+            // 任何一条都能把预览那张画到桌面上。守卫放在这里一网打尽。
+            if (!isPreview && hasPendingPreviewPick()) {
+                AppLog.d(TAG, "Pending pick: real engine redraw skipped (pending pick)")
+                return
+            }
             if (renderer?.powerSaveMode == true) {
                 // Visible but the power-save flag is still set: a resume waits
                 // [VISIBILITY_DEBOUNCE_MS] before it is applied, and the redraw
