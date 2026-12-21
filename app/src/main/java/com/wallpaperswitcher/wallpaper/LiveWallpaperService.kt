@@ -2480,12 +2480,21 @@ class LiveWallpaperService : WallpaperService() {
                         // 判成取消、游标被提前回滚成桌面那张（日志 12:10:09.025
                         // Pending pick while becoming visible…），预览于是画了旧图。
                         //
-                        // 预览引擎（isPreview）本来就该画 LAST_IMAGE_ID（= 刚点的那张），
-                        // 它的「取消」判定留给 onDestroy 的 1.5s 窗口与壁纸 id 变化。
-                        if (!isPreview && hasPendingPreviewPick()) {
+                        // 2026-12-21 三次报告「点设置壁纸后桌面不变」：点确认时系统会
+                        // 新建一个真实引擎（日志 12:24:11.130
+                        // "Real engine created while the picker is open: pending pick kept"），
+                        // 它 onCreate 后立刻 onVisibilityChanged(true) → 也进了这个分支
+                        // → 游标被回滚成旧图，确认就等于白点。
+                        //
+                        // 判据改成「**预览引擎还在**（previewEngineActive）就不回滚」：
+                        //   · 预览还开着 → 这是同一场 pick 里的真实引擎（确认或系统重启），
+                        //     回滚交给预览引擎 onDestroy 的 1.5s 窗口 / 壁纸 id 变化；
+                        //   · 预览已经关了（isPreviewDialogOpen()=false）→ 用户取消后
+                        //     桌面回来了，立刻回滚游标并放弃本次重绘（第 39 节修的问题）。
+                        if (!isPreview && hasPendingPreviewPick() && !isPreviewDialogOpen()) {
                             AppLog.d(
                                 TAG,
-                                "Pending pick while becoming visible: treating as cancelled " +
+                                "Pending pick after picker closed: treating as cancelled " +
                                     "(cursor rolled back, redraw skipped)"
                             )
                             restoreHomeCursorAfterCancelledPick(applicationContext)
