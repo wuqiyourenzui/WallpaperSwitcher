@@ -376,9 +376,14 @@ fun WallpaperSwitcherApp(
                         currentScreen is Screen.ButtonAppearance ||
                         currentScreen is Screen.Appearance ||
                         currentScreen is Screen.OnlineSources
-                    // 返回箭头**不做淡入/缩放动画**（用户要求：进入订阅详情等子页
-                    // 不要任何过渡）。直接显隐，不会有一帧"从 0.8 放大到 1"的跳动。
-                    if (isSubScreen) {
+                    // 返回箭头随子页面淡入 + 轻微放大（Miuix 的出现方式）。
+                    AnimatedVisibility(
+                        visible = isSubScreen,
+                        enter = fadeIn(HiMotion.enter()) +
+                            scaleIn(initialScale = 0.8f, animationSpec = HiMotion.enter()),
+                        exit = fadeOut(HiMotion.exit()) +
+                            scaleOut(targetScale = 0.8f, animationSpec = HiMotion.exit()),
+                    ) {
                         IconButton(onClick = {
                             if (rssArticle != null) {
                                 // The browser overlay sits on top: close it first.
@@ -759,14 +764,22 @@ fun WallpaperSwitcherApp(
             // 在合成。历史版本用整屏 crossfade 让两个重页面同屏动画，部分机型
             // 掉帧（见 git 历史）；这里保留了那个教训，动效只落在轻元素上。
             // 子页面（分组详情/文章/WebDAV 浏览）永远在四个常驻槽之上。
-            // 不再用 AnimatedContent：它的容器自带尺寸布局动画（旧尺寸→新尺寸），
-            // 即使 transitionSpec 全是 None，真机上仍会看到"从右下角先出现一小块再铺满"
-            // （原注释里记过同一个现象，分组详情当年也是因此被移出 AnimatedContent）。
-            // 现在直接用 Box + when(currentScreen) 画：硬切，没有任何尺寸过渡。
-            Box(
+            AnimatedContent(
+                targetState = currentScreen,
+                // 子页面（分组详情 / 文章 / WebDAV 浏览）永远在四个常驻槽之上。
+                // 子页面必须是**替换**而不是"盖在首页上"：给它一层不透明底色，
+                // 滑入过程中看到的是新页面的背景，而不是底下的首页。
+                // 顶层 Tab 时不画底色（否则会把四个常驻槽遮住）。
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(2f)
+                    // 顶层 Tab 时整层**不画**。
+                    //
+                    // 为什么需要：切到 Tab 的那一帧，下面四个常驻槽会立刻开始画，而
+                    // 这一层（zIndex 2f，压在它们上面）里 AnimatedContent 的旧内容可能
+                    // 还要走完出场/尺寸过渡 —— 真机上就是用户报的
+                    // "订阅点进源里，切到 webdav，瞬间两个界面都会出现"。
+                    // 用 draw 门控而不是 if(...) 包住：子页面之间的过渡动画仍然保留。
                     .drawWithContent {
                         if (!currentScreen.isTopLevelTab()) drawContent()
                     }
@@ -774,13 +787,71 @@ fun WallpaperSwitcherApp(
                         if (currentScreen.isTopLevelTab()) {
                             Modifier
                         } else {
+                            // 子页面（最近/存储/设置子页…）盖在常驻 Tab 之上：
+                            // 底色之外还要吃掉空白处的点击，理由同分组页那一层。
                             Modifier
                                 .background(MaterialTheme.colorScheme.background)
                                 .pointerInput(Unit) { detectTapGestures { } }
                         }
                     ),
-            ) {
-            val screen = currentScreen
+                transitionSpec = {
+                    // HyperOS 风（用户选定）：新页从右侧 1/10 屏宽滑入 + 淡入，
+                    // 旧页向左 1/20 屏宽微移 + 淡出；返回时方向相反。
+                    // 用时：进场 280ms（强调减速），退场 150ms（强调加速）——退场更快，
+                    // 两页同时在场的时间短，不会看到"半页新 + 半页旧"。
+                    val enterFade = HiMotion.enter<Float>(HiMotion.PageMs)
+                    val enterSlide = HiMotion.enter<IntOffset>(HiMotion.PageMs)
+                    val exitFade = HiMotion.exit<Float>(HiMotion.ShortMs)
+                    val exitSlide = HiMotion.exit<IntOffset>(HiMotion.ShortMs)
+                    // 返回用的退场参数：比进入时更长（200ms），配合更大的位移，
+                    // 否则 150ms + 5% 屏宽的"退场"看起来就像没有动画。
+                    val backExitFade = HiMotion.exit<Float>(250)
+                    val backExitSlide = HiMotion.exit<IntOffset>(250)
+                    val forward = screenDepth(targetState) > screenDepth(initialState)
+                    val backward = screenDepth(targetState) < screenDepth(initialState)
+                    val pair: Pair<EnterTransition, ExitTransition> = when {
+                        // 分组页：**直接替换**（用户要求：点分组进入不要动画）。
+                        // 它的媒体行是异步查的，动画期间会看到"旧页 + 新页页头"混在一起。
+                        targetState is Screen.GroupDetail ||
+                            initialState is Screen.GroupDetail ->
+                            EnterTransition.None to ExitTransition.None
+                        // 订阅源文章列表（含图片 API 源）：**直接替换**（用户要求）。
+                        // 进入时会立刻挂上一次后台刷新，动画期间新旧两页叠着，
+                        // 图片一边加载一边滑入，观感是"抖一下"。
+                        targetState is Screen.SubscriptionArticles ||
+                            initialState is Screen.SubscriptionArticles ->
+                            EnterTransition.None to ExitTransition.None
+                        // 订阅的其它子页（登录 / 源设置）：**同样直接替换**。
+                        // 这两页进入时会立刻起网络请求拉源信息，动画期间新旧两页叠着
+                        // 加一次加载态闪动，观感比"没有动画"更差。
+                        targetState is Screen.RssLogin ||
+                            initialState is Screen.RssLogin ||
+                            targetState is Screen.RssSourceEdit ||
+                            initialState is Screen.RssSourceEdit ->
+                            EnterTransition.None to ExitTransition.None
+                        forward -> (
+                            fadeIn(enterFade) + slideInHorizontally(enterSlide) { it / 10 }
+                            ) to (
+                            fadeOut(exitFade) + slideOutHorizontally(exitSlide) { -it / 20 }
+                            )
+                        // 返回：新页从左滑入 1/4 屏宽 + 淡入；旧页右移 1/8 + 淡出 200ms。
+                        // 位移比进入（1/10）更大，是因为返回时用户刚离开这一页，
+                        // 幅度够大才有"往回退一层"的感觉。
+                        backward -> (
+                            fadeIn(enterFade) + slideInHorizontally(enterSlide) { -it / 3 }
+                            ) to (
+                            fadeOut(backExitFade) +
+                                slideOutHorizontally(backExitSlide) { it / 4 }
+                            )
+                        // 顶层标签之间：不过渡动画。
+                        else -> EnterTransition.None to ExitTransition.None
+                    }
+                    // 尺寸一律 snap：默认 SizeTransform 会把新页从旧尺寸"长"过去。
+                    (pair.first togetherWith pair.second) using
+                        SizeTransform(clip = false) { _, _ -> snap() }
+                },
+                label = "hiScreen",
+            ) { screen ->
             when (screen) {
                 // 顶层 Tab（首页 / 设置）已在上面常驻渲染，这里不再重复组合。
                 is Screen.Home, is Screen.Settings, is Screen.Subscriptions,
