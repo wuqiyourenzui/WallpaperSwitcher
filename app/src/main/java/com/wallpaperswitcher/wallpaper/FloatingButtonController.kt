@@ -60,7 +60,7 @@ internal class FloatingButtonController(
      * used to removeView + addView the overlay twice. A settle removes that
      * churn; showing is still immediate.
      */
-    private val hideSettleMs = 150L
+    private val hideSettleMs = 60L
 
     /** 看门狗间隔（亮屏）。 */
     /**
@@ -71,11 +71,11 @@ internal class FloatingButtonController(
      * 快速切应用时回桌面要等一两拍按钮才回来（用户报告"不跟着桌面出现"）。
      * 每次判定只是读一次无障碍缓存 + 一次 UsageStats 增量查询，800ms 足够省。
      */
-    private val LAUNCHER_WATCH_FAST_MS = 500L
-    private val LAUNCHER_WATCH_SLOW_MS = 800L
+    private val LAUNCHER_WATCH_FAST_MS = 200L
+    private val LAUNCHER_WATCH_SLOW_MS = 350L
 
     /** 回桌面后延迟这么久再显示：UsageStats 在切换瞬间会抖，立即显示会闪。 */
-    private val SHOW_SETTLE_MS = 250L
+    private val SHOW_SETTLE_MS = 80L
 
     /** 熄屏时的看门狗间隔（只查电源状态，不查 UsageStats）。 */
     private val LAUNCHER_WATCH_SLEEP_MS = 3000L
